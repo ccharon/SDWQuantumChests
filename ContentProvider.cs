@@ -52,7 +52,7 @@ namespace QuantumChests
                     // "(BC)130" must stay qualified: unqualified "130" would resolve to the Object type first (Tuna),
                     // never reaching the BigCraftable Chest sharing that same numeric ID
                     data[ModConstants.ChestId] = this.CreateRecipeData(ModConstants.ChestId, "337 2 787 2 (BC)130 2", I18n.Chest_Name());
-                    data[ModConstants.LargeChestId] = this.CreateRecipeData(ModConstants.LargeChestId, "337 4 787 2 BigChest 2", I18n.Bigchest_Name());
+                    data[ModConstants.LargeChestId] = this.CreateRecipeData(ModConstants.LargeChestId, "337 4 787 2 (BC)BigChest 2", I18n.Bigchest_Name());
                 });
             }
         }

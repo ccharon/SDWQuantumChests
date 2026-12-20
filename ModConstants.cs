@@ -15,9 +15,12 @@ namespace QuantumChests
 
         public const string PairIdKey = ModId + "/PairId";
 
-        /// <summary>Mod-data key storing the random predefined color assigned to a pair at craft time, so both
-        /// halves already agree on a color before either one is ever placed.</summary>
+        /// <summary>Mod-data key storing a pair's color: a random predefined one at craft time, so both halves already
+        /// agree before either one is ever placed, then whatever the player picks.</summary>
         public const string PairColorKey = ModId + "/PairColor";
+
+        /// <summary>Mod-data key on a farmhand, storing what they're holding in a menu as <c>pairId/stack</c> (if it's one of our chests).</summary>
+        public const string HeldPairKey = ModId + "/HeldPair";
 
         public const int LargeChestCapacity = 70;
 

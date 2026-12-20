@@ -6,7 +6,7 @@ using SObject = StardewValley.Object;
 
 namespace QuantumChests
 {
-    /// <summary>Reads and writes the random color assigned to a pair at craft time (see <see cref="ModConstants.PairColorKey"/>).</summary>
+    /// <summary>Reads and writes the color of a pair stored on its items, which is random at first (see <see cref="ModConstants.PairColorKey"/>).</summary>
     internal static class PairColorStorage
     {
         /// <summary>Store a color under <see cref="ModConstants.PairColorKey"/>.</summary>
@@ -28,26 +28,21 @@ namespace QuantumChests
             return false;
         }
 
+        /// <summary>Set a pair's color on one of its halves: as its stored color, and as its actual color if it's a real chest.</summary>
+        public static void Apply(SObject item, Color color)
+        {
+            Store(item.modData, color);
+            if (item is Chest chest && chest.playerChoiceColor.Value != color)
+                chest.playerChoiceColor.Value = color;
+        }
+
         /// <summary>The color to show for a still-unplaced item of a pair (carried, previewed, or sitting in
-        /// inventory): an already-placed, already-dyed partner's color if one exists, otherwise the color
-        /// randomly assigned to this pair at craft time.</summary>
+        /// inventory), if any. This runs for every icon in every frame, so it must never search the world for the
+        /// partner; instead, recoloring a chest updates the stored color on all halves.</summary>
         public static bool TryGetColorForUnplacedItem(SObject instance, out Color color)
         {
-            if (instance.modData.TryGetValue(ModConstants.PairIdKey, out string? pairId) && !string.IsNullOrEmpty(pairId))
-            {
-                Chest? partner = ModEntry.Service.FindChestByPairId(pairId, excluding: instance as Chest);
-                if (partner != null && !partner.playerChoiceColor.Value.Equals(Color.Black))
-                {
-                    color = partner.playerChoiceColor.Value;
-                    return true;
-                }
-
-                if (TryGet(instance.modData, out color))
-                    return true;
-            }
-
-            color = default;
-            return false;
+            // vanilla uses black for "no color"
+            return TryGet(instance.modData, out color) && color != Color.Black;
         }
     }
 }

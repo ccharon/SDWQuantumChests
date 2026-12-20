@@ -8,6 +8,7 @@ using StardewModdingAPI;
 using StardewValley;
 using StardewValley.Extensions;
 using StardewValley.ItemTypeDefinitions;
+using StardewValley.Locations;
 using StardewValley.Menus;
 using StardewValley.Network.ChestHit;
 using StardewValley.Objects;
@@ -36,8 +37,12 @@ namespace QuantumChests
                 return true;
 
             Vector2 tile = new Vector2(x / 64, y / 64);
-            if (location.objects.ContainsKey(tile))
+
+            // same condition and message as vanilla's own chests: mine and volcano levels are discarded with
+            // everything in them, which would silently destroy this half
+            if (location.objects.ContainsKey(tile) || location is MineShaft or VolcanoDungeon)
             {
+                Game1.showRedMessage(Game1.content.LoadString("Strings\\StringsFromCSFiles:Object.cs.13053"));
                 __result = false;
                 return false;
             }
@@ -54,9 +59,7 @@ namespace QuantumChests
             if (chest.TryGetPairId(out string? pairId))
                 chest.GlobalInventoryId = pairId;
 
-            Chest? existingPartner = pairId != null ? ModEntry.Service.FindChestByPairId(pairId) : null;
-            Color fallbackColor = PairColorStorage.TryGet(chest.modData, out Color storedColor) ? storedColor : ModConstants.DefaultTint;
-            chest.playerChoiceColor.Value = existingPartner?.playerChoiceColor.Value ?? fallbackColor;
+            chest.playerChoiceColor.Value = PairColorStorage.TryGet(chest.modData, out Color storedColor) ? storedColor : ModConstants.DefaultTint;
 
             location.objects.Add(tile, chest);
             location.playSound("axe");
@@ -326,8 +329,7 @@ namespace QuantumChests
 
         /// <summary>
         /// The color to show for this chest icon: its own chosen color if it's a placed-then-picked-up
-        /// <see cref="Chest"/> instance, its entangled partner's color if that partner is placed and dyed, or
-        /// otherwise the color randomly assigned to this pair at craft time.
+        /// <see cref="Chest"/> instance, or otherwise the color stored for its pair.
         /// </summary>
         private static Color? GetChosenColor(SObject instance)
         {
@@ -450,9 +452,10 @@ namespace QuantumChests
             if (other is not Item otherItem || otherItem.QualifiedItemId != __instance.QualifiedItemId)
                 return;
 
-            __result = __instance.TryGetPairId(out string? pairIdA)
-                && otherItem.TryGetPairId(out string? pairIdB)
-                && pairIdA == pairIdB;
+            bool isPaired = __instance.TryGetPairId(out string? pairId);
+            bool isOtherPaired = otherItem.TryGetPairId(out string? otherPairId);
+            if (isPaired || isOtherPaired) // unpaired chests (e.g. from an item spawner) are left to vanilla
+                __result = pairId == otherPairId;
         }
     }
 
@@ -477,7 +480,7 @@ namespace QuantumChests
         private static void Postfix(Item item)
         {
             if (item.TryGetPairId(out string? pairId))
-                ModEntry.Service.HandlePotentialDestruction(pairId);
+                ModEntry.Service.RequestCheck(pairId);
         }
     }
 }

@@ -1,5 +1,19 @@
 # Release notes
 
+## Upcoming release
+For Stardew Valley 1.6.
+
+- Fixed pairs collapsing in multiplayer, with all their contents, when a farmhand handled one chest while its partner was on another map.
+- Fixed a pair collapsing when a chest was picked up with the cursor in some menus (e.g. fishing treasure).
+- Fixed chests being placeable in the mines and the volcano, where they vanished with the level. This is now refused, like for normal chests.
+- Fixed the partner staying behind if it was unplaced, on the ground, or in another player's backpack, or if a chest was trashed from the crafting menu.
+- Fixed the partner of a chest that was stored inside a collapsing pair staying behind.
+- Fixed a chest left without its partner losing its contents when merely bumped.
+- Fixed recolored pairs going back to their original color after picking up both chests.
+- Fixed low frame rates while carrying an unplaced chest in a world with many filled chests.
+- Fixed unpaired chests (e.g. from an item spawner) not stacking.
+- The mod now requires SMAPI 4.1.10 or later.
+
 ## 0.1.2
 Released 09 July 2026 for Stardew Valley 1.6.
 

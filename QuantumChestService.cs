@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using Microsoft.Xna.Framework;
 using Netcode;
@@ -10,23 +11,51 @@ using StardewValley.Buildings;
 using StardewValley.Inventories;
 using StardewValley.Locations;
 using StardewValley.Menus;
+using StardewValley.Mods;
 using StardewValley.Objects;
 using StardewValley.SpecialOrders;
 using SObject = StardewValley.Object;
 
 namespace QuantumChests
-
 {
     /// <summary>
     /// Tracks entangled chest pairs at runtime: keeps their colors in sync, and collapses a pair - destroying the
     /// surviving chest and its contents - if one half is ever irrecoverably lost.
     /// </summary>
+    /// <remarks>Only the host decides anything here, since only the host can see the whole world. Farmhands report
+    /// possible losses and apply the host's decisions to what they carry (see ARCHITECTURE.md, "Multiplayer").</remarks>
     internal sealed class QuantumChestService
     {
+        /// <summary>Farmhand to host: a half left the sender's hands, check whether the pair is still complete.</summary>
+        private const string CheckMessage = "CheckPair";
+
+        /// <summary>Host to farmhands: a pair collapsed, remove any half you carry.</summary>
+        private const string CollapseMessage = "PairCollapsed";
+
+        /// <summary>Host to farmhands: a pair was recolored, update any half you carry.</summary>
+        private const string ColorMessage = "PairRecolored";
+
+        /// <summary>How long to wait between two checks in multiplayer, and how many checks in a row must find a half
+        /// missing. Moving an item updates the player and the map separately over the network, so a half can be
+        /// briefly invisible while it's in transit.</summary>
+        private const int MultiplayerCheckInterval = 40;
+        private const int MultiplayerCheckCount = 3;
+
         private readonly IMonitor monitor;
         private readonly IReflectionHelper reflection;
         private readonly IMultiplayerHelper multiplayer;
         private readonly ConditionalWeakTable<Chest, object> wiredForColorSync = new();
+
+        /// <summary>The pairs to check for a missing half, only used on the host's computer.</summary>
+        private readonly Dictionary<string, PendingCheck> pendingChecks = new();
+
+        private sealed class PendingCheck
+        {
+            public int TicksLeft;
+            public int ChecksLeft;
+        }
+
+        private sealed record PairColor(string PairId, uint PackedColor);
 
         public QuantumChestService(IMonitor monitor, IReflectionHelper reflection, IMultiplayerHelper multiplayer)
         {
@@ -38,82 +67,96 @@ namespace QuantumChests
         public void RegisterEvents(IModEvents events)
         {
             events.GameLoop.SaveLoaded += this.OnSaveLoaded;
+            events.GameLoop.ReturnedToTitle += this.OnReturnedToTitle;
+            events.GameLoop.UpdateTicked += this.OnUpdateTicked;
             events.Player.Warped += this.OnWarped;
             events.World.ObjectListChanged += this.OnObjectListChanged;
             events.Player.InventoryChanged += this.OnInventoryChanged;
+            events.Multiplayer.ModMessageReceived += this.OnModMessageReceived;
         }
 
         /// <summary>Wire up a freshly-placed or freshly-loaded chest so color changes propagate to its partner.</summary>
         public void EnsureColorSyncWired(Chest chest)
         {
-            if (!chest.TryGetPairId(out _))
+            if (!Context.IsMainPlayer || !chest.TryGetPairId(out _))
                 return;
             if (this.wiredForColorSync.TryGetValue(chest, out _))
                 return;
 
             this.wiredForColorSync.Add(chest, new object());
             chest.playerChoiceColor.fieldChangeEvent += (NetColor field, Color oldValue, Color newValue) =>
-                this.OnChestColorChanged(chest, oldValue, newValue);
+                this.OnChestColorChanged(chest, newValue);
         }
 
-        private void OnChestColorChanged(Chest chest, Color oldValue, Color newValue)
+        /// <summary>Apply a chest's new color to every half of its pair, whether it's placed or not.</summary>
+        private void OnChestColorChanged(Chest chest, Color color)
         {
-            if (!chest.TryGetPairId(out string? pairId))
+            if (!Context.IsMainPlayer || !chest.TryGetPairId(out string? pairId))
                 return;
 
-            Chest? partner = this.FindChestByPairId(pairId, excluding: chest);
-            if (partner != null && partner.playerChoiceColor.Value != newValue)
-                partner.playerChoiceColor.Value = newValue;
+            foreach (SObject member in this.FindPairMembers(pairId))
+                PairColorStorage.Apply(member, color);
+
+            if (Context.IsMultiplayer)
+                this.SendToOthers(new PairColor(pairId, color.PackedValue), ColorMessage);
         }
 
-        /// <summary>Find a placed or carried chest that shares the given pair ID, looking inside any chest-like container as well (not just top-level placement/inventory).</summary>
-        public Chest? FindChestByPairId(string pairId, Chest? excluding = null)
+        /// <summary>Find every existing item that belongs to a pair, wherever it is. Note that one item can represent both halves (see <see cref="CountPairMembers"/>).</summary>
+        private List<SObject> FindPairMembers(string pairId)
         {
+            var members = new List<SObject>();
             foreach (SObject obj in this.EnumerateAllObjectsIncludingNested())
             {
-                if (obj is Chest chest && !ReferenceEquals(chest, excluding) && Matches(chest, pairId))
-                    return chest;
+                if (Matches(obj, pairId))
+                    members.Add(obj);
             }
-
-            return null;
+            return members;
         }
 
-        /// <summary>Count every existing item that belongs to a pair, wherever it is - placed on a map, carried, stored inside any chest-like container (searched recursively), or briefly sitting on the ground as pickup debris.</summary>
+        /// <summary>Count the halves of a pair that still exist, wherever they are.</summary>
         private int CountPairMembers(string pairId)
         {
             int count = 0;
 
-            foreach (SObject obj in this.EnumerateAllObjectsIncludingNested())
-            {
-                // count by Stack, not by a flat +1: a pair's two physical halves can be merged into a single
-                // Stack=2 item, which is still one object reference representing both members (see ARCHITECTURE.md)
-                if (Matches(obj, pairId))
-                    count += Math.Max(obj.Stack, 1);
-            }
+            // count by Stack, not by a flat +1: a pair's two physical halves can be merged into a single
+            // Stack=2 item, which is still one object reference representing both members (see ARCHITECTURE.md)
+            foreach (SObject obj in this.FindPairMembers(pairId))
+                count += Math.Max(obj.Stack, 1);
 
-            foreach (GameLocation location in this.GetRelevantLocations())
+            // what a farmhand holds in a menu only exists on their computer, so they announce it
+            foreach (Farmer farmer in Game1.getAllFarmers())
             {
-                foreach (Debris d in location.debris)
-                {
-                    if (d.item is SObject obj && Matches(obj, pairId))
-                        count += Math.Max(obj.Stack, 1);
-                }
+                if (farmer == Game1.player || !farmer.modData.TryGetValue(ModConstants.HeldPairKey, out string? held))
+                    continue;
+
+                string[] parts = held.Split('/');
+                if (parts.Length == 2 && parts[0] == pairId && int.TryParse(parts[1], out int stack))
+                    count += stack;
             }
 
             return count;
         }
 
-        /// <summary>Every object placed on any map, carried by any farmer, stored in any of the game's out-of-the-way item stores (see <see cref="EnumerateAuxiliaryItemLists"/>), or nested inside any container (recursively). Deduplicated by reference, since two entangled chests share one underlying inventory and would otherwise double-count its contents. Streamed lazily so first-match searches like <see cref="FindChestByPairId"/> stop scanning as soon as they find what they're after. The coverage list mirrors vanilla's own ForEachItemHelper walk - see ARCHITECTURE.md before trimming or extending it.</summary>
+        /// <summary>Every object placed on any map, carried by any farmer, stored in any of the game's out-of-the-way item stores (see <see cref="EnumerateAuxiliaryItemLists"/>), or nested inside any container (recursively). Deduplicated by reference, since two entangled chests share one underlying inventory and would otherwise double-count its contents. Only complete on the host's computer. The coverage list mirrors vanilla's own ForEachItemHelper walk; see ARCHITECTURE.md before trimming or extending it.</summary>
         private IEnumerable<SObject> EnumerateAllObjectsIncludingNested()
         {
             var visited = new HashSet<SObject>(ReferenceEqualityComparer.Instance);
 
-            foreach (GameLocation location in this.GetRelevantLocations())
+            foreach (GameLocation location in GetAllLocations())
             {
                 foreach (SObject obj in location.objects.Values)
                 {
                     foreach (SObject found in WalkObject(obj, visited))
                         yield return found;
+                }
+
+                foreach (Debris debris in location.debris)
+                {
+                    if (debris.item is SObject obj)
+                    {
+                        foreach (SObject found in WalkObject(obj, visited))
+                            yield return found;
+                    }
                 }
 
                 // item stores the game keeps outside location.objects: furniture (dresser storage,
@@ -183,7 +226,7 @@ namespace QuantumChests
         /// <summary>Every plain item list the game (or another mod) keeps outside placed objects and farmer backpacks. An item sitting in any of these is stored, not destroyed - if the presence count can't see one of them, moving a chest there falsely collapses its pair (see ARCHITECTURE.md for the full inventory of these stores and how it was derived).</summary>
         private IEnumerable<IList<Item>> EnumerateAuxiliaryItemLists()
         {
-            foreach (GameLocation location in this.GetRelevantLocations())
+            foreach (GameLocation location in GetAllLocations())
             {
                 if (location is Farm farm)
                 {
@@ -219,46 +262,61 @@ namespace QuantumChests
                 yield return order.donatedItems;
         }
 
-        /// <summary>The item currently held mid-drag by the active menu, if any - checked by field name via reflection since different menus (e.g. <see cref="CraftingPage"/>) keep their own separate "heldItem" field rather than going through <see cref="Farmer.CursorSlotItem"/>.</summary>
+        /// <summary>The item currently held mid-drag by the active menu, if any. Menus keep it in their own field or property rather than in <see cref="Farmer.CursorSlotItem"/>.</summary>
         private Item? GetActiveMenuHeldItem()
         {
-            IClickableMenu? menu = Game1.activeClickableMenu;
-            if (menu is GameMenu gameMenu)
-                menu = gameMenu.GetCurrentPage();
-            if (menu == null)
-                return null;
+            for (IClickableMenu? menu = Game1.activeClickableMenu; menu != null; menu = menu.GetChildMenu())
+            {
+                IClickableMenu page = menu is GameMenu gameMenu ? gameMenu.GetCurrentPage() : menu;
+                object? held = page switch
+                {
+                    MenuWithInventory inventoryMenu => inventoryMenu.heldItem,
+                    CraftingPage craftingPage => craftingPage.heldItem,
+                    JunimoNoteMenu junimoNoteMenu => junimoNoteMenu.heldItem,
+                    ShopMenu shopMenu => shopMenu.heldItem,
+                    // other mods' menus, following the same naming convention
+                    _ => this.reflection.GetField<object>(page, "heldItem", required: false)?.GetValue()
+                        ?? this.reflection.GetProperty<object>(page, "heldItem", required: false)?.GetValue()
+                };
+                if (held is Item item)
+                    return item;
+            }
 
-            return this.reflection.GetField<Item>(menu, "heldItem", required: false)?.GetValue();
+            return null;
         }
 
-        /// <summary>Every location relevant to this player: the same as <see cref="Utility.ForEachLocation"/> for the host, but <see cref="IMultiplayerHelper.GetActiveLocations"/> for a non-host farmhand (see ARCHITECTURE.md for why <see cref="Game1.locations"/> alone isn't safe to scan for a farmhand). The location refs are collected eagerly (vanilla's walk is callback-only, and locations number in the dozens); the expensive part - object/item enumeration - stays lazy downstream.</summary>
-        private IEnumerable<GameLocation> GetRelevantLocations()
+        /// <summary>Stop the active menu from holding an item mid-drag.</summary>
+        private void ClearActiveMenuHeldItem(Item item)
+        {
+            for (IClickableMenu? menu = Game1.activeClickableMenu; menu != null; menu = menu.GetChildMenu())
+            {
+                switch (menu is GameMenu gameMenu ? gameMenu.GetCurrentPage() : menu)
+                {
+                    case MenuWithInventory inventoryMenu when inventoryMenu.heldItem == item:
+                        inventoryMenu.heldItem = null;
+                        break;
+                    case CraftingPage craftingPage when craftingPage.heldItem == item:
+                        craftingPage.heldItem = null;
+                        break;
+                    case JunimoNoteMenu junimoNoteMenu when junimoNoteMenu.heldItem == item:
+                        junimoNoteMenu.heldItem = null;
+                        break;
+                    case ShopMenu shopMenu when shopMenu.heldItem == item:
+                        shopMenu.heldItem = null;
+                        break;
+                }
+            }
+        }
+
+        /// <summary>Every location in the world. Only meaningful on the host: a farmhand's game only keeps a few locations in sync.</summary>
+        private static List<GameLocation> GetAllLocations()
         {
             var locations = new List<GameLocation>();
-
-            if (Context.IsMainPlayer)
-            {
-                Utility.ForEachLocation(location =>
-                {
-                    locations.Add(location);
-                    return true;
-                }, includeInteriors: true, includeGenerated: true);
-                return locations;
-            }
-
-            foreach (GameLocation location in this.multiplayer.GetActiveLocations())
+            Utility.ForEachLocation(location =>
             {
                 locations.Add(location);
-                location.ForEachInstancedInterior(interior =>
-                {
-                    locations.Add(interior);
-                    return true;
-                });
-            }
-
-            locations.AddRange(MineShaft.activeMines);
-            locations.AddRange(VolcanoDungeon.activeLevels);
-
+                return true;
+            }, includeInteriors: true, includeGenerated: true);
             return locations;
         }
 
@@ -309,37 +367,63 @@ namespace QuantumChests
             return obj.TryGetPairId(out string? otherPairId) && otherPairId == pairId;
         }
 
-        private void OnObjectListChanged(object? sender, StardewModdingAPI.Events.ObjectListChangedEventArgs e)
+        private void OnObjectListChanged(object? sender, ObjectListChangedEventArgs e)
         {
-            foreach (var pair in e.Added)
+            // the host gets this event for every location, so farmhands have nothing to add
+            if (!Context.IsMainPlayer)
+                return;
+
+            var added = new HashSet<string>();
+            foreach ((_, SObject obj) in e.Added)
             {
-                if (pair.Value is Chest chest)
+                if (obj is Chest chest)
                     this.EnsureColorSyncWired(chest);
+                if (obj.TryGetPairId(out string? pairId))
+                    added.Add(pairId);
             }
 
-            foreach (var pair in e.Removed)
+            foreach ((_, SObject obj) in e.Removed)
             {
-                if (pair.Value.TryGetPairId(out string? pairId))
-                    this.HandlePotentialDestruction(pairId);
+                // removed and added at once means the chest was only nudged to another tile
+                if (obj.TryGetPairId(out string? pairId) && !added.Contains(pairId))
+                    this.RequestCheck(pairId);
             }
         }
 
-        private void OnInventoryChanged(object? sender, StardewModdingAPI.Events.InventoryChangedEventArgs e)
+        private void OnInventoryChanged(object? sender, InventoryChangedEventArgs e)
         {
             foreach (Item item in e.Removed)
             {
-                if (item is SObject obj && obj.TryGetPairId(out string? pairId))
-                    this.HandlePotentialDestruction(pairId);
+                if (item.TryGetPairId(out string? pairId))
+                    this.RequestCheck(pairId);
+            }
+
+            foreach (ItemStackSizeChange change in e.QuantityChanged)
+            {
+                if (change.NewSize < change.OldSize && change.Item.TryGetPairId(out string? pairId))
+                    this.RequestCheck(pairId);
             }
         }
 
-        private void OnSaveLoaded(object? sender, StardewModdingAPI.Events.SaveLoadedEventArgs e)
+        private void OnSaveLoaded(object? sender, SaveLoadedEventArgs e)
         {
             this.GrantRecipesIfNeeded();
-            this.WireAllPlacedChests();
+
+            if (Context.IsMainPlayer)
+            {
+                this.WireAllPlacedChests();
+                this.RefreshStoredColors();
+            }
         }
 
-        private void OnWarped(object? sender, StardewModdingAPI.Events.WarpedEventArgs e)
+        private void OnReturnedToTitle(object? sender, ReturnedToTitleEventArgs e)
+        {
+            // also raised when a split-screen guest leaves while the host plays on
+            if (Context.ScreenId == 0)
+                this.pendingChecks.Clear();
+        }
+
+        private void OnWarped(object? sender, WarpedEventArgs e)
         {
             foreach (SObject obj in e.NewLocation.objects.Values)
             {
@@ -348,15 +432,90 @@ namespace QuantumChests
             }
         }
 
+        private void OnUpdateTicked(object? sender, UpdateTickedEventArgs e)
+        {
+            if (!Context.IsWorldReady)
+                return;
+
+            if (Context.IsMainPlayer)
+                this.RunPendingChecks();
+            else
+                this.AnnounceHeldItem();
+        }
+
+        private void OnModMessageReceived(object? sender, ModMessageReceivedEventArgs e)
+        {
+            if (e.FromModID != ModConstants.ModId || e.FromPlayerID == Game1.player.UniqueMultiplayerID)
+                return;
+
+            switch (e.Type)
+            {
+                case CheckMessage when Context.IsMainPlayer:
+                    this.RequestCheck(e.ReadAs<string>());
+                    break;
+
+                case CollapseMessage when !Context.IsMainPlayer:
+                    this.ApplyCollapseLocally(e.ReadAs<string>());
+                    break;
+
+                case ColorMessage when !Context.IsMainPlayer:
+                    PairColor message = e.ReadAs<PairColor>();
+                    foreach (SObject member in this.GetOwnMembers(message.PairId))
+                        PairColorStorage.Apply(member, new Color { PackedValue = message.PackedColor });
+                    break;
+            }
+        }
+
+        private void SendToOthers<TMessage>(TMessage message, string type)
+        {
+            this.multiplayer.SendMessage(message, type, modIDs: new[] { ModConstants.ModId });
+        }
+
+        /// <summary>As a farmhand, tell the host which half is held in a menu, since menus aren't synced. Uses the farmer's own mod data, so it arrives together with the change to their backpack.</summary>
+        private void AnnounceHeldItem()
+        {
+            ModDataDictionary modData = Game1.player.modData;
+
+            if (this.GetActiveMenuHeldItem() is SObject held && held.TryGetPairId(out string? pairId))
+            {
+                string value = $"{pairId}/{Math.Max(held.Stack, 1)}";
+                if (!modData.TryGetValue(ModConstants.HeldPairKey, out string? previous) || previous != value)
+                    modData[ModConstants.HeldPairKey] = value;
+            }
+            else if (modData.ContainsKey(ModConstants.HeldPairKey))
+                modData.Remove(ModConstants.HeldPairKey);
+        }
+
         private void WireAllPlacedChests()
         {
-            foreach (GameLocation location in this.GetRelevantLocations())
+            foreach (GameLocation location in GetAllLocations())
             {
                 foreach (SObject obj in location.objects.Values)
                 {
                     if (obj is Chest chest)
                         this.EnsureColorSyncWired(chest);
                 }
+            }
+        }
+
+        /// <summary>Make every half remember its pair's current color. Saves can contain items whose stored color is out of date.</summary>
+        private void RefreshStoredColors()
+        {
+            var members = new List<(SObject Item, string PairId)>();
+            var colors = new Dictionary<string, Color>();
+            foreach (SObject obj in this.EnumerateAllObjectsIncludingNested())
+            {
+                if (!obj.TryGetPairId(out string? pairId))
+                    continue;
+                members.Add((obj, pairId));
+                if (obj is Chest { Location: not null } chest)
+                    colors.TryAdd(pairId, chest.playerChoiceColor.Value);
+            }
+
+            foreach ((SObject item, string pairId) in members)
+            {
+                if (colors.TryGetValue(pairId, out Color color))
+                    PairColorStorage.Apply(item, color);
             }
         }
 
@@ -369,49 +528,117 @@ namespace QuantumChests
             Game1.player.craftingRecipes.TryAdd(ModConstants.LargeChestId, 0);
         }
 
-        /// <summary>A pair member was removed from a location or inventory. If only one (or zero) member is left anywhere, react accordingly.</summary>
-        public void HandlePotentialDestruction(string pairId)
+        /// <summary>A half may be gone for good. Have the host check soon whether the pair is still complete.</summary>
+        /// <remarks>The check never runs right away: the caller is often in the middle of moving the item (e.g. a menu's trash can still holds it), and in multiplayer the host may hear about the two sides of a move at different times.</remarks>
+        public void RequestCheck(string pairId)
         {
-            int remaining = this.CountPairMembers(pairId);
+            if (!Context.IsOnHostComputer)
+            {
+                this.multiplayer.SendMessage(pairId, CheckMessage, modIDs: new[] { ModConstants.ModId }, playerIDs: new[] { Game1.MasterPlayer.UniqueMultiplayerID });
+                return;
+            }
 
-            if (remaining == 0)
-            {
-                Game1.player.team.globalInventories.Remove(pairId);
-                Game1.player.team.globalInventoryMutexes.Remove(pairId);
-            }
-            else if (remaining == 1)
-            {
-                this.CollapsePair(pairId);
-            }
-            // remaining >= 2: both members still exist somewhere (e.g. one was just relocated/placed) - nothing to do
+            this.pendingChecks[pairId] = Context.IsMultiplayer
+                ? new PendingCheck { TicksLeft = MultiplayerCheckInterval, ChecksLeft = MultiplayerCheckCount }
+                : new PendingCheck { TicksLeft = 1, ChecksLeft = 1 };
         }
 
-        /// <summary>One member of a pair is irrecoverably gone. Make the other vanish too, taking the shared contents with it.</summary>
-        private void CollapsePair(string pairId)
+        private void RunPendingChecks()
         {
-            Chest? survivor = this.FindChestByPairId(pairId);
-            if (survivor != null)
+            if (this.pendingChecks.Count == 0 || Game1.newDay)
+                return;
+
+            foreach ((string pairId, PendingCheck check) in this.pendingChecks.ToArray())
             {
-                if (survivor.Location != null && survivor.lightSource != null)
-                    survivor.Location.removeLightSource(survivor.lightSource.Id);
+                if (--check.TicksLeft > 0)
+                    continue;
 
-                this.RemoveObjectFromWherever(survivor);
+                int remaining = this.CountPairMembers(pairId);
+                if (remaining >= 2)
+                    this.pendingChecks.Remove(pairId); // just relocated
+                else if (--check.ChecksLeft > 0)
+                    check.TicksLeft = MultiplayerCheckInterval;
+                else
+                {
+                    this.pendingChecks.Remove(pairId);
+                    this.CollapsePair(pairId, hasSurvivor: remaining == 1);
+                }
+            }
+        }
 
-                Game1.addHUDMessage(new HUDMessage(I18n.Collapse_Message(), 3));
+        /// <summary>A half is irrecoverably gone. Make the other vanish too (if there is one), taking the shared contents with it.</summary>
+        private void CollapsePair(string pairId, bool hasSurvivor)
+        {
+            FarmerTeam team = Game1.player.team;
+
+            // other pairs' halves stored inside vanish too, which may leave *their* partners alone
+            var storedPairs = new HashSet<string>();
+            if (team.globalInventories.TryGetValue(pairId, out Inventory? contents))
+            {
+                foreach (SObject obj in WalkList(contents, new HashSet<SObject>(ReferenceEqualityComparer.Instance)))
+                {
+                    if (obj.TryGetPairId(out string? storedPairId) && storedPairId != pairId)
+                        storedPairs.Add(storedPairId);
+                }
             }
 
-            // the shared contents are not preserved anywhere - they vanish along with both chests
-            Game1.player.team.globalInventories.Remove(pairId);
-            Game1.player.team.globalInventoryMutexes.Remove(pairId);
+            foreach (SObject survivor in this.FindPairMembers(pairId))
+                this.RemoveObjectFromWherever(survivor);
 
-            this.monitor.Log($"A quantum chest pair collapsed: its partner was lost, so the survivor and their shared contents vanished (pair {pairId}).", LogLevel.Info);
+            // the shared contents vanish along with both chests
+            team.globalInventories.Remove(pairId);
+            team.globalInventoryMutexes.Remove(pairId);
+
+            foreach (string storedPairId in storedPairs)
+                this.RequestCheck(storedPairId);
+
+            if (hasSurvivor)
+            {
+                this.ApplyCollapseLocally(pairId);
+                if (Context.IsMultiplayer)
+                    this.SendToOthers(pairId, CollapseMessage);
+                this.monitor.Log($"A quantum chest pair collapsed: its partner was lost, so the survivor and their shared contents vanished (pair {pairId}).", LogLevel.Info);
+            }
+        }
+
+        /// <summary>Apply a collapse to what only this player's game controls: their backpack, their cursor, and their screen.</summary>
+        private void ApplyCollapseLocally(string pairId)
+        {
+            // the menu of a vanished chest would show contents which no longer exist
+            if (Game1.activeClickableMenu is ItemGrabMenu { sourceItem: SObject source } menu && Matches(source, pairId))
+            {
+                menu.emergencyShutDown();
+                Game1.exitActiveMenu();
+            }
+
+            foreach (SObject member in this.GetOwnMembers(pairId))
+            {
+                if (Game1.player.Items.Contains(member))
+                    Game1.player.removeItemFromInventory(member);
+                if (Game1.player.CursorSlotItem == member)
+                    Game1.player.CursorSlotItem = null;
+                this.ClearActiveMenuHeldItem(member);
+            }
+
+            Game1.addHUDMessage(new HUDMessage(I18n.Collapse_Message(), 3));
+        }
+
+        /// <summary>The halves of a pair which the current player carries or holds on their cursor.</summary>
+        private List<SObject> GetOwnMembers(string pairId)
+        {
+            return Game1.player.Items
+                .Append(Game1.player.CursorSlotItem)
+                .Append(this.GetActiveMenuHeldItem())
+                .OfType<SObject>()
+                .Where(obj => Matches(obj, pairId))
+                .ToList();
         }
 
         /// <summary>Remove an object wherever it actually is - placed on a map, held directly in a farmer's inventory, nested inside any container found by <see cref="EnumerateAllObjectsIncludingNested"/>, or sitting in any of the auxiliary item stores from <see cref="EnumerateAuxiliaryItemLists"/>.</summary>
         /// <remarks>Mutating mid-enumeration is safe here only because every removal immediately returns - the lazy enumerators are never advanced past a mutation.</remarks>
         private bool RemoveObjectFromWherever(SObject target)
         {
-            foreach (GameLocation location in this.GetRelevantLocations())
+            foreach (GameLocation location in GetAllLocations())
             {
                 foreach (KeyValuePair<Vector2, SObject> pair in location.objects.Pairs)
                 {
@@ -421,10 +648,23 @@ namespace QuantumChests
                         return true;
                     }
                 }
+
+                foreach (Debris debris in location.debris)
+                {
+                    if (ReferenceEquals(debris.item, target))
+                    {
+                        location.debris.Remove(debris);
+                        return true;
+                    }
+                }
             }
 
             foreach (Farmer farmer in Game1.getAllFarmers())
             {
+                // a connected player's game controls what they carry; it's told by CollapseMessage
+                if (farmer != Game1.player && Game1.otherFarmers.ContainsKey(farmer.UniqueMultiplayerID))
+                    continue;
+
                 if (farmer.Items.Contains(target))
                 {
                     farmer.removeItemFromInventory(target);
