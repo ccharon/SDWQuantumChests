@@ -1,7 +1,7 @@
 # Release notes
 
-## Upcoming release
-For Stardew Valley 1.6.
+## 0.2.0
+Released 20 December 2026 for Stardew Valley 1.6.15 or later.
 
 - Fixed pairs collapsing in multiplayer, with all their contents, when a farmhand handled one chest while its partner was on another map.
 - Fixed a pair collapsing when a chest was picked up with the cursor in some menus (e.g. fishing treasure).
