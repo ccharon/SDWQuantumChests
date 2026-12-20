@@ -8,6 +8,8 @@
     <RootNamespace>QuantumChests</RootNamespace>
     <AssemblyName>QuantumChests</AssemblyName>
     <EnableHarmony>true</EnableHarmony>
+    <!-- the test mod under tests/ is its own project, built and run by tests/run.sh -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

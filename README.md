@@ -1,6 +1,6 @@
 # Quantum Chests
 
-A [SMAPI](https://smapi.io/) mod for Stardew Valley 1.6 that adds chests craftable in entangled pairs. Both chests in a pair always share one inventory, no matter where each half is placed - across the farm, in the mines, wherever.
+A [SMAPI](https://smapi.io/) mod for Stardew Valley 1.6 that adds chests craftable in entangled pairs. Both chests in a pair always share one inventory, no matter where each half is placed. They can be placed wherever a normal chest can.
 
 ![Quantum entangled chests](./docs/example.png)
 
@@ -35,6 +35,8 @@ Source lives outside the live `Mods` folder; building auto-deploys to it.
 ```
 dotnet build
 ```
+
+`tests/run.sh` runs the automated tests in the real game, without opening a window (Linux, needs `kwin_wayland`).
 
 See `ARCHITECTURE.md` for how it's built and why.
 

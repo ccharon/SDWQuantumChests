@@ -14,7 +14,8 @@ QualifiedItemIds (`"(BC)130"`, `"(BC)BigChest"`, etc.) — an unrecognized ID ju
 placement with no inventory at all. Several other vanilla methods have this same
 hardcoded-vanilla-ID-list pattern, and each needed its own patch:
 
-- `Object.placementAction` → `ObjectPlacementPatcher`: constructs the real `Chest` ourselves for our two item
+- `Object.placementAction` → `ObjectPlacementPatcher`: refuses mine and volcano levels like vanilla does for its own
+  chests (those levels are discarded with everything in them, without any event), otherwise constructs the real `Chest` ourselves for our two item
   IDs, copies `modData` from the item being placed, sets `GlobalInventoryId`, wires color sync.
 - `Chest.GetActualCapacity` → `ChestCapacityPatcher`: postfix bumping capacity to 70 for the large tier
   (vanilla only special-cases `SpecialChestType.BigChest`, which we deliberately never set to avoid inheriting
@@ -37,7 +38,8 @@ hardcoded-vanilla-ID-list pattern, and each needed its own patch:
 - `Item.canStackWith` → `ChestPairStackPatcher`: vanilla stacking only compares ID/name/quality, so crafting
   two different pairs back-to-back (or picking up one chest each from two different pairs) would otherwise
   merge them into one stack and corrupt both pair IDs (only one `modData` dictionary survives a merge). This
-  patch forces `false` whenever both items are our chest type but have different pair IDs — **and forces
+  patch forces `false` whenever both items are our chest type but have different pair IDs (two
+  unpaired chests, e.g. from an item spawner, are left to vanilla) — **and forces
   `true` the other way**, whenever pair IDs *do* match, overriding vanilla's own type/quality/name checks
   entirely. That second half is required because vanilla's `canStackWith` demands both items be the exact same
   .NET type, but a placed-then-collected chest is a real `Chest` instance while a never-placed one is still a
@@ -108,13 +110,17 @@ there was no reason not to use the real three-layer technique everywhere, so all
 
 ## Random craft-time color (`PairColorStorage`)
 
-`ModConstants.PairColorKey` stores a color (packed via `Color.PackedValue`) in `modData`, assigned once by
-`CraftingRecipePairIdPatcher` at craft time from vanilla's own 20-color chest palette. `PairColorStorage.TryGetColorForUnplacedItem`
-is the single shared policy used by all three still-unplaced-item patches: prefer an already-placed,
-already-dyed partner's color, falling back to this stored craft-time color if no partner is placed yet.
-`ObjectPlacementPatcher` uses the same stored color as its fallback when placing the *first* chest of a pair.
-Once either chest is actually placed and colored, the real `Chest.playerChoiceColor`/color-sync mechanism takes
-over as the source of truth — the stored value only matters before that first placement.
+`ModConstants.PairColorKey` stores a color (packed via `Color.PackedValue`) in `modData`, assigned at craft time by
+`CraftingRecipePairIdPatcher` from vanilla's own 20-color chest palette, and overwritten on **every half** whenever
+either chest is recolored (`OnChestColorChanged` → `PairColorStorage.Apply`). It has to stay current because:
+
+- Unplaced halves are drawn from it alone (`TryGetColorForUnplacedItem`). That runs per icon per frame, so it must
+  never look up the partner: searching the world that often visibly costs frame rate in late-game saves.
+- A picked-up `Chest` loses its `playerChoiceColor` as soon as it's merged or split (`getOne()` returns a plain
+  `Object`), and then only `modData` is left to place it with.
+
+Vanilla uses `Color.Black` for "no color", so a stored black means "draw the plain sprite", not a black tint.
+`RefreshStoredColors` corrects saves whose stored colors are out of date, once on load.
 
 ## Harmony patch registration (`Patching/`, `ModEntry`)
 
@@ -164,23 +170,18 @@ testing rather than by inspection alone:
   top-level inventory, recursing into any `Chest`-like container's stored items (a quantum chest can be stored
   inside a regular chest, or even inside its own partner — both are valid states, not bugs). Deduplicated by
   reference (`ReferenceEqualityComparer`) because two entangled chests share one underlying `Inventory` object
-  and would otherwise double-count its contents when both are scanned. It's a lazy iterator chain (`yield
-  return` all the way down, modeled on how `Pathoschild.Stardew.ChestsAnywhere` streams its chest search), so
-  first-match consumers stop scanning at the first hit — that matters most for `FindChestByPairId`, which runs
-  on every `playerChoiceColor` change and usually finds the partner long before the walk would reach the
-  auxiliary stores. `CountPairMembers` still consumes the full sequence; only evaluation timing changed, not
-  coverage or order. `RemoveObjectFromWherever` also iterates lazily, which is safe only because every removal
-  immediately `return`s — the enumerators are never advanced past a mutation.
-- `CountPairMembers` also scans `location.debris` (`Debris.item`) to account for the brief window between an
+  and would otherwise double-count its contents when both are scanned. `RemoveObjectFromWherever` iterates it lazily, which is safe only because every removal immediately
+  `return`s, so the enumerators are never advanced past a mutation.
+- It also scans `location.debris` (`Debris.item`) to account for the brief window between an
   emptied chest being removed from the map and the player walking over the resulting pickup-debris to actually
   collect it — without this, that window looks identical to "destroyed."
 - An item briefly held on the mouse cursor mid-drag (`Farmer.CursorSlotItem`) — e.g. picking one chest up to
   swap it with another in the inventory menu — isn't in `farmer.Items`, but it isn't destroyed either, so it's
   counted too.
-- Some menus (e.g. the crafting tab, `CraftingPage`) hold their in-progress drag item in their own `heldItem`
-  field instead of `Game1.player.CursorSlotItem` — swapping a freshly-crafted chest onto a slot there displaces
-  the old occupant into that field, invisible to the checks above unless specifically read via reflection
-  (`GetActiveMenuHeldItem`).
+- Menus hold their in-progress drag item themselves instead of in `Game1.player.CursorSlotItem`
+  (`GetActiveMenuHeldItem`). Each kind is matched by type, because they differ: `CraftingPage`, `JunimoNoteMenu` and
+  `ShopMenu` have a `heldItem` *field*, but on `MenuWithInventory` it's a *property*. Missing either one
+  means that picking up a half in such a menu (e.g. fishing treasure) collapses the pair.
 - The general failure mode behind several of these: **any storage the presence-scan doesn't know about is
   indistinguishable from destruction**. Moving a chest into an unscanned store removes it from `farmer.Items`
   or `location.objects`, fires `Player.InventoryChanged`/`World.ObjectListChanged`, the recount can't find it,
@@ -195,10 +196,19 @@ testing rather than by inspection alone:
   its partner behind in the world until some unrelated event happens to trigger a rescan (found by trashing a
   chest and observing its partner only vanish once later picked up, rather than immediately).
 
-If a pair drops to exactly 1 remaining member, `CollapsePair` removes the survivor too (wherever it actually is
-— map, top-level inventory, nested in a container, or in any auxiliary store, via `RemoveObjectFromWherever`)
-and discards the shared inventory entirely; contents are **not** preserved. This is intentional flavor ("the
-danger of quantum mechanics"), not a bug to fix by making it safer.
+**A check never runs at the moment of the event** (`RequestCheck` → `RunPendingChecks`). `Utility.trashItem`, for
+example, is called while the menu still holds the item, so an immediate count would still find the trashed half. The
+check runs one tick later; in multiplayer see below.
+
+A chest removed and added again in the same `ObjectListChanged` event was only nudged to another tile, so that
+doesn't trigger a check. This matters for pairs already orphaned (e.g. by a half left on a discarded mine level):
+bumping the surviving chest would otherwise wipe its contents.
+
+If a pair drops to exactly 1 remaining member, `CollapsePair` removes the survivor too, wherever and whatever it is
+(a placed `Chest`, a never-placed plain `Object`, debris, a cursor item), and discards the shared inventory
+entirely; contents are **not** preserved. This is intentional flavor ("the danger of quantum mechanics"), not a bug
+to fix by making it safer. Halves of *other* pairs among those contents are gone as well, so their pairs get checked
+in turn.
 
 ### Where an item can live: the full presence-scan coverage list
 
@@ -252,21 +262,21 @@ Color sync (`EnsureColorSyncWired`) hooks `Chest.playerChoiceColor.fieldChangeEv
 `ConditionalWeakTable<Chest, object>` so re-wiring on save load / warp / placement is idempotent and doesn't
 leak memory for chests that no longer exist.
 
-### Multiplayer: `GetRelevantLocations`
+### Multiplayer: the host decides
 
-`GetRelevantLocations` is what every scan above actually walks, instead of calling `Utility.ForEachLocation`
-directly. For the host it's the same thing, but for a non-host farmhand, `Game1.locations` can hold stale,
-no-longer-synced snapshots of locations that client isn't actively tracking (e.g. another farmhand's cabin
-they've never entered) — scanning those could under- or over-count a pair and collapse it based on outdated
-data. `IMultiplayerHelper.GetActiveLocations()` (checked via `Context.IsMainPlayer`) is scoped to only what's
-actively kept in sync for the current client, so that's used instead when not the host. This distinction was
-found by comparing against how `Pathoschild.Stardew.ChestsAnywhere` handles the same host/farmhand split in its
-own location-walking code.
+Only the host sees the whole world; a farmhand's game keeps just its current and a few always-active locations in
+sync. A half on any other map looks destroyed to a farmhand, so a farmhand must never act on its own count:
 
-It returns an eagerly collected `List<GameLocation>` rather than a lazy iterator: vanilla's
-`Utility.ForEachLocation` is callback-only (no enumerable form to wrap), and a save has only dozens of
-locations, so collecting the refs is cheap. The laziness that actually pays off — enumerating each location's
-objects and nested items — happens downstream in `EnumerateAllObjectsIncludingNested`.
+- Counting, collapsing and color sync happen only on the host. SMAPI raises `ObjectListChanged` there for every
+  location, so map changes need no message. Backpack losses and trash cans are only visible to the player concerned,
+  so a farmhand reports them (`CheckPair` message).
+- What a farmhand holds in a menu isn't synced at all. They announce it in their own farmer's `modData`
+  (`HeldPairKey`, as `pairId/stack`), which travels with the change to their backpack.
+- Moving an item updates two separately synced objects (player and map), so a half can be briefly invisible. The
+  host collapses a pair only after three checks in a row, 40 ticks apart, all found a half missing.
+- A player's own game controls their backpack: vanilla only broadcasts changes to one's *own* farmer. So the host
+  can't remove or recolor an item a connected farmhand carries; it sends `PairCollapsed` / `PairRecolored` and
+  their game does it. Offline farmhands are handled by the host directly.
 
 ## Content (`ContentProvider`)
 
@@ -314,3 +324,24 @@ index or offset. `xnbcli` (found locally under `~/Dokumente/SDWFarmMap/` and `~/
 how the wrong "resting lid frame" assumption above was caught and fixed, by cropping and viewing the actual
 pixels at both the wrong and correct frame indices rather than continuing to guess from the "garbled sprite"
 symptom alone.
+
+## Automated tests
+
+`tests/run.sh` tests the mod in the real game, unattended, in about eight minutes:
+
+- `tests/QuantumChests.IntegrationTests` is a second SMAPI mod that creates a farm, runs each test as a coroutine
+  (yielded numbers are ticks to wait), writes the results to a file and quits. It deliberately doesn't reference
+  the main mod's code, so `--mod DIR` can run it against any older build, e.g. to prove that a test catches a bug.
+- The multiplayer part starts two games: the host runs the tests and sends commands to the farmhand's game, which
+  joins via `127.0.0.1`.
+- The split-screen part runs the same multiplayer tests with both players in one game process. There the mod's state
+  is shared between both screens, and events are raised once per screen.
+- `--save NAME` copies a real save into the sandbox and checks that loading it, moving every chest and sleeping
+  leave its pairs intact.
+- Each game runs in its own invisible `kwin_wayland --virtual` (SDL's offscreen driver can't provide OpenGL here).
+  Two games in one compositor don't work: the covered window gets no frames and freezes.
+- A sandbox with its own `HOME`, `XDG_*` folders and `--mods-path` keeps it away from real saves, the real `Mods`
+  folder and Steam, so it's safe to run while a game is open. Only the multiplayer and split-screen parts need UDP port 24642 free.
+- Errors from the mod in the SMAPI log also fail the run.
+
+Not covered: what things look like beyond their average color, gamepad input, and real network latency.

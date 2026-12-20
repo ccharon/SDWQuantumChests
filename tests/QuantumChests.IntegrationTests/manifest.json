@@ -1,0 +1,10 @@
+{
+  "Name": "Quantum Chests Integration Tests",
+  "Author": "Nukulartechniker",
+  "Version": "1.0.0",
+  "Description": "Drives the real game to test Quantum Chests. Only for tests/run.sh, never install this in a normal Mods folder.",
+  "UniqueID": "Nukulartechniker.QuantumChests.IntegrationTests",
+  "EntryDll": "QuantumChests.IntegrationTests.dll",
+  "MinimumApiVersion": "4.1.10",
+  "Dependencies": [ { "UniqueID": "Nukulartechniker.QuantumChests" } ]
+}
