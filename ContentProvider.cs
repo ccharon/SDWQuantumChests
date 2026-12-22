@@ -12,10 +12,14 @@ namespace QuantumChests
     internal sealed class ContentProvider
     {
         private readonly IModHelper helper;
+        private readonly bool canCraft;
 
-        public ContentProvider(IModHelper helper)
+        /// <param name="helper">The mod's helper.</param>
+        /// <param name="canCraft">Whether to add the recipes. Players still know them if they're missing, but don't see them.</param>
+        public ContentProvider(IModHelper helper, bool canCraft)
         {
             this.helper = helper;
+            this.canCraft = canCraft;
         }
 
         public void RegisterEvents(IModEvents events)
@@ -43,7 +47,7 @@ namespace QuantumChests
                     data[ModConstants.LargeChestId] = this.CreateChestData(ModConstants.LargeChestId, I18n.Bigchest_Name(), I18n.Bigchest_Description(), price: 4000, spriteIndex: 304);
                 });
             }
-            else if (e.NameWithoutLocale.IsEquivalentTo("Data/CraftingRecipes"))
+            else if (this.canCraft && e.NameWithoutLocale.IsEquivalentTo("Data/CraftingRecipes"))
             {
                 e.Edit(asset =>
                 {

@@ -3,5 +3,6 @@
     "chest.description": "Forma parte de un par entrelazado. Comparte su inventario con su cofre enlazado, sin importar la distancia que los separe. Si uno de los cofres enlazados se pierde, el otro colapsará y dejará de existir, junto con todo su contenido.",
     "bigchest.name": "Cofre Cuántico Grande",
     "bigchest.description": "Una versión más espaciosa del Cofre Cuántico. Forma parte de un par entrelazado. Comparte su inventario con su cofre enlazado, sin importar la distancia que los separe. Si uno de los cofres enlazados se pierde, el otro colapsará y dejará de existir, junto con todo su contenido.",
-    "collapse.message": "Un Cofre Cuántico perdió su par entrelazado y colapsó, dejando de existir junto con todo su contenido."
+    "collapse.message": "Un Cofre Cuántico perdió su par entrelazado y colapsó, dejando de existir junto con todo su contenido.",
+    "incompatible.message": "Quantum Chests no es totalmente compatible con esta versión del juego. Puedes abrir tus Cofres Cuánticos, pero no fabricarlos, colocarlos ni recogerlos hasta que hayas actualizado el mod."
 }

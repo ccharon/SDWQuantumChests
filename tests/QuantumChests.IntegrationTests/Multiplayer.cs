@@ -206,8 +206,8 @@ namespace QuantumChests.IntegrationTests
                     return player.Items[0]?.modData.TryGetValue(ModId + "/PairColor", out string? color) == true ? color : "none";
 
                 case "leave":
-                    // only after the reply is out
-                    DelayedAction.functionAfterDelay(() => Game1.ExitToTitle(), 100);
+                    // late enough for the host to get the reply and act on it first
+                    DelayedAction.functionAfterDelay(() => Game1.ExitToTitle(), 1500);
                     return null;
 
                 case "has-item":

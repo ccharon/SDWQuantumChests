@@ -3,5 +3,6 @@
     "chest.description": "Dolanık bir çiftin parçası. Aralarındaki mesafe ne olursa olsun, bağlı olduğu sandıkla envanterini paylaşır. Bağlı sandıklardan biri kaybolursa, diğeri içindeki her şeyle birlikte yok olur.",
     "bigchest.name": "Büyük Kuantum Sandığı",
     "bigchest.description": "Daha fazla depolama kapasitesine sahip daha büyük bir versiyon. Dolanık bir çiftin parçası olup bağlı olduğu sandıkla, aralarındaki mesafe ne olursa olsun, envanterini paylaşır. Bağlı sandıklardan biri kaybolursa, diğeri içindeki her şeyle birlikte yok olur.",
-    "collapse.message": "Bir Kuantum Sandığı dolanık eşini kaybetti ve içindeki her şeyle birlikte yok oldu."
+    "collapse.message": "Bir Kuantum Sandığı dolanık eşini kaybetti ve içindeki her şeyle birlikte yok oldu.",
+    "incompatible.message": "Quantum Chests bu oyun sürümüyle tam uyumlu değil. Kuantum Sandıklarını açabilirsin, ancak modu güncelleyene kadar üretemez, yerleştiremez veya yerden alamazsın."
 }

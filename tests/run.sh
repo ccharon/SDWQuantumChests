@@ -2,8 +2,8 @@
 # Runs the automated tests in the real game, without a visible window and without touching your saves, your Mods
 # folder, or a game session you may have open. See ARCHITECTURE.md ("Automated tests").
 #
-# Usage: tests/run.sh [--single|--multi|--split|--static|--save NAME] [--filter TEXT] [--mod DIR] [--with MOD]... [--keep]
-#   --single / --multi / --split / --static   run only that part (default: all)
+# Usage: tests/run.sh [--single|--multi|--split|--broken|--static|--save NAME] [--filter TEXT] [--mod DIR] [--with MOD]... [--keep]
+#   --single / --multi / --split / --broken / --static   run only that part (default: all)
 #   --save NAME                     load a copy of this real save folder, and check that its pairs stay intact
 #   --filter TEXT                   run only tests whose name contains TEXT
 #   --mod DIR                       test an already built QuantumChests mod folder instead of building the source
@@ -13,10 +13,10 @@ set -uo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 game="${STARDEW_PATH:-$HOME/.local/share/Steam/steamapps/common/Stardew Valley}"
-parts="static single multi split"; filter=""; keep=""; mod=""; with=(); save=""
+parts="static single broken multi split"; filter=""; keep=""; mod=""; with=(); save=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --single|--multi|--split|--static) parts="${1#--}" ;;
+        --single|--multi|--split|--broken|--static) parts="${1#--}" ;;
         --save) parts="save"; save="$2"; shift ;;
         --filter) filter="$2"; shift ;;
         --mod) mod="$(realpath "$2")"; shift ;;
@@ -33,6 +33,15 @@ done
 
 sandbox="$(mktemp -d "${TMPDIR:-/tmp}/qc-tests.XXXXXX")"
 failed=0
+
+# SMAPI leaves this in the game folder if a test crashes the game, and would stop at it on the next start
+crash_marker="$game/smapi-internal/StardewModdingAPI.crash.marker"
+[ -e "$crash_marker" ] || trap 'rm -f "$crash_marker"' EXIT
+
+# the display server creates sockets in the sandbox, whose paths are limited to 107 characters
+if [ ${#sandbox} -gt 45 ]; then
+    echo "the path of the temp folder is too long: $sandbox (set TMPDIR to a shorter one)"; rmdir "$sandbox"; exit 2
+fi
 
 if [[ $parts == *static* ]]; then
     echo "== static checks"
@@ -94,6 +103,7 @@ report() { # prints one role's results and checks its log
     if [ "$(tail -n 1 "$dir/results.tsv" 2>/dev/null)" != DONE ]; then
         echo "  FAIL  $1: the game didn't finish the tests, see $log"; failed=1
     fi
+    [[ $1 == broken-* ]] && return # the mod is supposed to log errors there
     # anything the mod itself logs as an error, and any exception passing through its code, is a failure too
     if grep -nE '(ERROR|ALERT) +Quantum Chests\]|^ +at QuantumChests\.(Patch|Quantum|Content|Pair|Mod)' "$log" 2>/dev/null | head -n 20 | grep .; then
         echo "  FAIL  $1: errors in the SMAPI log, see $log"; failed=1
@@ -104,6 +114,14 @@ if [[ $parts == *single* ]]; then
     echo "== single player"
     run_game single
     report single
+fi
+
+if [[ $parts == *broken* ]]; then
+    echo "== broken patches"
+    for class in ObjectPlacementPatcher ChestPairStackPatcher ChestHitPreservePairPatcher CraftingRecipePairIdPatcher ChestSpriteFrames Runtime; do
+        run_game "broken-$class"
+        report "broken-$class"
+    done
 fi
 
 if [[ $parts == *multi* ]]; then

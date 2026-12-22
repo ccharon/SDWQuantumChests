@@ -35,9 +35,19 @@ namespace QuantumChests.IntegrationTests
             public int WaitTicks;
         }
 
+        /// <summary>The start of a role which breaks a part of the mod, followed by the class to break.</summary>
+        private const string BrokenRole = "broken-";
+
+        public ModEntry()
+        {
+            // SMAPI creates every mod before it starts the first one, so this is early enough to break a patcher
+            if (this.role.StartsWith(BrokenRole))
+                BrokenPatchTests.Break(this.role[BrokenRole.Length..]);
+        }
+
         public override void Entry(IModHelper helper)
         {
-            if (this.role is not ("single" or "host" or "farmhand" or "split" or "save"))
+            if (this.role is not ("single" or "host" or "farmhand" or "split" or "save") && !this.role.StartsWith(BrokenRole))
             {
                 this.Monitor.Log("Not started by tests/run.sh, so no tests will run.", LogLevel.Warn);
                 return;
@@ -105,7 +115,9 @@ namespace QuantumChests.IntegrationTests
 
             (string name, Func<IEnumerable<int>> run)[] tests = this.role is "host" or "split"
                 ? new MultiplayerTests(this.Helper).All
-                : new SinglePlayerTests(this.Helper).All;
+                : this.role.StartsWith(BrokenRole)
+                    ? new[] { BrokenPatchTests.Get(this.role[BrokenRole.Length..]) }
+                    : new SinglePlayerTests(this.Helper).All;
 
             foreach (int wait in this.RunAll(tests))
                 yield return wait;

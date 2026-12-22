@@ -3,5 +3,6 @@
     "chest.description": "Part of an entangled pair. Shares its inventory with its linked chest, regardless of the distance between them. If either linked chest is lost, the other collapses out of existence along with everything inside it.",
     "bigchest.name": "Big Quantum Chest",
     "bigchest.description": "A larger version with increased storage capacity. Part of an entangled pair, it shares its inventory with its linked chest regardless of the distance between them. If either linked chest is lost, the other collapses out of existence along with everything inside it.",
-    "collapse.message": "A Quantum Chest lost its entangled counterpart and collapsed out of existence, along with everything inside it."
+    "collapse.message": "A Quantum Chest lost its entangled counterpart and collapsed out of existence, along with everything inside it.",
+    "incompatible.message": "Quantum Chests isn't fully compatible with this version of the game. You can open your quantum chests, but not craft, place or pick them up until you've updated the mod."
 }

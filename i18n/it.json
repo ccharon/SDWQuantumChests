@@ -3,5 +3,6 @@
     "chest.description": "Parte di una coppia entangled. Condivide il proprio inventario con il baule collegato, indipendentemente dalla distanza che li separa. Se uno dei bauli collegati viene perso, l'altro collassa e cessa di esistere, insieme a tutto il suo contenuto.",
     "bigchest.name": "Baule Quantico Grande",
     "bigchest.description": "Una versione più grande con maggiore capacità di stoccaggio. Parte di una coppia entangled, condivide il proprio inventario con il baule collegato, indipendentemente dalla distanza che li separa. Se uno dei bauli collegati viene perso, l'altro collassa e cessa di esistere, insieme a tutto il suo contenuto.",
-    "collapse.message": "Un Baule Quantico ha perso la sua controparte entangled ed è collassato, cessando di esistere insieme a tutto il suo contenuto."
+    "collapse.message": "Un Baule Quantico ha perso la sua controparte entangled ed è collassato, cessando di esistere insieme a tutto il suo contenuto.",
+    "incompatible.message": "Quantum Chests non è del tutto compatibile con questa versione del gioco. Puoi aprire i tuoi Bauli Quantici, ma non crearli, posizionarli o raccoglierli finché non avrai aggiornato la mod."
 }

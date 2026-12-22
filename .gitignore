@@ -6,3 +6,6 @@ obj/
 
 # personal/local tool settings, not meant to be shared
 .claude/settings.local.json
+
+# saved wiki pages, under the wiki's own license
+SdwWikiDump/

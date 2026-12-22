@@ -3,5 +3,6 @@
     "chest.description": "Fait partie d'une paire intriquée. Partage son inventaire avec son coffre lié, quelle que soit la distance qui les sépare. Si l'un des coffres liés est perdu, l'autre s'effondre et cesse d'exister, avec tout ce qu'il contient.",
     "bigchest.name": "Grand Coffre Quantique",
     "bigchest.description": "Une version plus grande avec une capacité de stockage accrue. Fait partie d'une paire intriquée, il partage son inventaire avec son coffre lié, quelle que soit la distance qui les sépare. Si l'un des coffres liés est perdu, l'autre s'effondre et cesse d'exister, avec tout ce qu'il contient.",
-    "collapse.message": "Un Coffre Quantique a perdu son homologue intriqué et s'est effondré, cessant d'exister avec tout ce qu'il contenait."
+    "collapse.message": "Un Coffre Quantique a perdu son homologue intriqué et s'est effondré, cessant d'exister avec tout ce qu'il contenait.",
+    "incompatible.message": "Quantum Chests n'est pas entièrement compatible avec cette version du jeu. Vous pouvez ouvrir vos Coffres Quantiques, mais pas en fabriquer, en placer ni en ramasser avant d'avoir mis le mod à jour."
 }

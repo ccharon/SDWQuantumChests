@@ -47,8 +47,8 @@ hardcoded-vanilla-ID-list pattern, and each needed its own patch:
   had been placed and picked back up.
 
 Private vanilla fields needed by patches (`currentLidFrame` on `Chest`, `chestHit` on `FarmerTeam`) are read via
-`HarmonyLib.AccessTools.Field` reflection (wrapped as `RequireField<T>`), resolved inside each patcher's own
-`Apply` and cached in a `private static FieldInfo` field.
+reflection (`RequireField<TTarget, TField>`, which also checks the field's type), resolved inside the patcher's own
+`Apply`.
 
 ## Color rendering: four separate paths, one shared technique
 
@@ -68,7 +68,8 @@ parity: without them, a colored chest loses its color the moment it's picked bac
 Because a real placed `Chest` always dispatches to its own `Chest.draw` override polymorphically, it never runs
 through the base `Object.draw`/`drawWhenHeld` methods at all — so `ObjectColorDrawPatcher` and
 `ObjectHeldColorDrawPatcher` only ever fire for a still-unplaced item, which has no `playerChoiceColor` of its
-own to read. They resolve the color via `PairColorStorage.TryGetColorForUnplacedItem` instead (see below).
+own to read (`Chest` doesn't override `drawWhenHeld`, so a picked-up `Chest` also gets there; its `modData` has the
+same color). They resolve the color via `PairColorStorage.TryGetColorForUnplacedItem` instead (see below).
 
 ### The layered dye technique, and two ways to get it wrong
 
@@ -82,10 +83,8 @@ resting lid frame:
    pixels, restoring their neutral color over the recolored base.
 3. A **lit** frame (another grayscale mask), tinted again for a highlight glow.
 
-All four patches above now use this exact technique, adapted to each method's own coordinate convention
-(tile-position math for `ChestColorDrawPatcher`/`ObjectColorDrawPatcher`, direct screen position for
-`ObjectHeldColorDrawPatcher`, centered-anchor/scale for `ChestColorInventoryDrawPatcher`). Two mistakes were
-made and fixed while building this out, both worth knowing about before touching this code again:
+All these patches draw the layers through `ChestDrawPatcher.DrawDyed` and only differ in position, scale and depth.
+Two things to know before touching it:
 
 - **Resting lid frame is `ParentSheetIndex + 1`, not `0`.** A real `Chest`'s lid animates through a range of
   frame indices as it opens/closes; the resting (closed) value is `Chest.startingLidFrame`, which vanilla sets
@@ -95,11 +94,14 @@ made and fixed while building this out, both worth knowing about before touching
   unpacking `Craftables.xnb` with `xnbcli` and cropping the actual pixels at both the wrong and correct
   frame indices side by side — see "Verifying vanilla behavior" below for the general technique.
 - **Draw order matters, and the natural reading order is wrong.** The layers must be drawn base → lit → trim,
-  with trim drawn *last* (on top), matching `ChestColorDrawPatcher`'s `layerDepth` /
-  `layerDepth + 1E-05f` / `layerDepth + 2E-05f` values exactly (base, lit, trim in that depth order). Writing
-  the three `spriteBatch.Draw` calls in the more "natural" base → trim → lit order puts the tinted lit layer on
-  top of the neutral white trim layer, visibly recoloring the metal trim instead of leaving it neutral. When
-  copying this technique to a new context, copy the depth values verbatim rather than re-deriving them.
+  with trim on top. Base → trim → lit puts the tinted lit layer on top of the neutral trim, visibly recoloring the
+  metal.
+
+An exception that escapes from a draw method repeats every frame, until SMAPI closes the game. So the draw patches
+catch everything, log it once, and let vanilla draw its uncolored sprite.
+
+`Chest.draw` is a copy of vanilla's code and can drift from it. The test "placed chests look like vanilla chests"
+compares both overloads pixel by pixel with a vanilla chest of the same color, including the hop of a kicked chest.
 
 A flat single-layer tint (multiply the whole plain closed-icon sprite by one color) was tried first for the
 three still-unplaced patches, specifically to avoid the frame-index risk above. It looked plausible but was
@@ -133,7 +135,28 @@ patcher's `Apply` call in its own try/catch and logs a per-patcher error on fail
 
 This is deliberately not `harmony.PatchAll(assembly)`: with `PatchAll`, one patch failing to apply (e.g. after a
 game update changes a method signature) can abort the whole batch, taking the entire mod down instead of just
-the one broken feature. The pattern is borrowed from how `Pathoschild.Stardew.Common.Patching` structures
+the one broken feature.
+
+Four patches keep the pair ID on the chests (`ModEntry.PairPatchers`): `ObjectPlacementPatcher`, `ChestPairStackPatcher`,
+`ChestHitPreservePairPatcher` and `CraftingRecipePairIdPatcher`. Without one of them, a chest can be separated from its
+partner and their contents. If any of them can't be applied, `ModEntry.LockChests` locks the chests for the session:
+
+- Placed chests can still be opened. Removing the items from the game instead would turn them into error items and block
+  access to their contents.
+- Pairs don't collapse, since a half without its ID looks destroyed.
+- The recipes are left out of `Data/CraftingRecipes`. Players still know them, so they come back with the next update.
+- `PlacementBlockPatcher` and `PickUpBlockPatcher` refuse placing, moving and picking up.
+- `StackBlockPatcher` makes `Item.addToStack` act like the stack is full if the pair IDs differ. Lowering
+  `maximumStackSize` instead would lose halves, because the `Item.Stack` setter cuts an existing stack of two to that
+  size. Right-clicking to add single items to a held stack doesn't use `addToStack`, so that can still mix two pairs.
+
+A new patch that protects the pair ID belongs in that list.
+
+Patches also catch errors while they run, and log each one once (`BasePatcher.LogError`). Falling back to vanilla's
+code is only right for drawing. When placing or picking up, vanilla would drop the pair ID, so these patches cancel the
+action and leave the chest where it is. The capacity and blocking patches only compare values, so they catch nothing.
+
+The pattern is borrowed from how `Pathoschild.Stardew.Common.Patching` structures
 patches across Pathoschild's own mod suite (`Automate`, `ChestsAnywhere`, etc.).
 
 ## Pairing and shared-inventory mechanism
@@ -197,8 +220,9 @@ testing rather than by inspection alone:
   chest and observing its partner only vanish once later picked up, rather than immediately).
 
 **A check never runs at the moment of the event** (`RequestCheck` → `RunPendingChecks`). `Utility.trashItem`, for
-example, is called while the menu still holds the item, so an immediate count would still find the trashed half. The
-check runs one tick later; in multiplayer see below.
+example, is called while the menu still holds the item, so an immediate count would still find the trashed half. A
+pair collapses only after three checks in a row, 40 ticks apart, all found a half missing. That also covers halves
+which are briefly invisible while they're moved.
 
 A chest removed and added again in the same `ObjectListChanged` event was only nudged to another tile, so that
 doesn't trigger a check. This matters for pairs already orphaned (e.g. by a half left on a discarded mine level):
@@ -206,9 +230,14 @@ bumping the surviving chest would otherwise wipe its contents.
 
 If a pair drops to exactly 1 remaining member, `CollapsePair` removes the survivor too, wherever and whatever it is
 (a placed `Chest`, a never-placed plain `Object`, debris, a cursor item), and discards the shared inventory
-entirely; contents are **not** preserved. This is intentional flavor ("the danger of quantum mechanics"), not a bug
+entirely; the player doesn't get the contents back. This is intentional flavor ("the danger of quantum mechanics"), not a bug
 to fix by making it safer. Halves of *other* pairs among those contents are gone as well, so their pairs get checked
 in turn.
+
+A collapse can still be wrong, e.g. if another mod keeps an item somewhere the scan can't see. `CollapsedContents`
+therefore moves the contents to a global inventory named `<mod ID>/Collapsed/<day>/<item ID>/<pair ID>` for 28 days,
+and logs them with the console command which restores the pair (`quantumchests_restore`). The scan ignores these
+inventories, so halves of other pairs in there count as lost.
 
 ### Where an item can live: the full presence-scan coverage list
 
@@ -216,8 +245,8 @@ The authoritative checklist for "every place the game can keep an `Item` instanc
 `StardewValley.Internal.ForEachItemHelper.ForEachItemInWorld` / `ForEachItemInLocation` (decompile it — it's
 what the game itself uses for save migrations that must touch every item). `EnumerateAllObjectsIncludingNested`
 plus `EnumerateAuxiliaryItemLists` deliberately mirror its coverage, with a few additions and exclusions listed
-below. **If a game update adds a new item store, re-diff against `ForEachItemHelper` and extend the scan** —
-any store the scan can't see falsely collapses a pair moved into it.
+below. The scan ends with vanilla's walk itself (`GetHalvesFromVanillaWalk`), so a store added by a game update is found
+too, as long as the game's own walk covers it.
 
 Covered, mirroring vanilla's walk (each verified against the decompiled 1.6 source):
 
@@ -273,7 +302,7 @@ sync. A half on any other map looks destroyed to a farmhand, so a farmhand must 
 - What a farmhand holds in a menu isn't synced at all. They announce it in their own farmer's `modData`
   (`HeldPairKey`, as `pairId/stack`), which travels with the change to their backpack.
 - Moving an item updates two separately synced objects (player and map), so a half can be briefly invisible. The
-  host collapses a pair only after three checks in a row, 40 ticks apart, all found a half missing.
+  repeated checks described above wait for both.
 - A player's own game controls their backpack: vanilla only broadcasts changes to one's *own* farmer. So the host
   can't remove or recolor an item a connected farmhand carries; it sends `PairCollapsed` / `PairRecolored` and
   their game does it. Offline farmhands are handled by the host directly.
@@ -327,7 +356,7 @@ symptom alone.
 
 ## Automated tests
 
-`tests/run.sh` tests the mod in the real game, unattended, in about eight minutes:
+`tests/run.sh` tests the mod in the real game, unattended, in about eleven minutes:
 
 - `tests/QuantumChests.IntegrationTests` is a second SMAPI mod that creates a farm, runs each test as a coroutine
   (yielded numbers are ticks to wait), writes the results to a file and quits. It deliberately doesn't reference
@@ -336,12 +365,17 @@ symptom alone.
   joins via `127.0.0.1`.
 - The split-screen part runs the same multiplayer tests with both players in one game process. There the mod's state
   is shared between both screens, and events are raised once per screen.
+- The broken-patches part starts one game per case with a class of the mod made to throw (`BrokenPatchTests`), and
+  checks that nothing gets lost. The `Runtime` case breaks and repairs single methods during the test instead. The test mod does that in its constructor, which SMAPI calls before any mod's `Entry`.
 - `--save NAME` copies a real save into the sandbox and checks that loading it, moving every chest and sleeping
   leave its pairs intact.
 - Each game runs in its own invisible `kwin_wayland --virtual` (SDL's offscreen driver can't provide OpenGL here).
   Two games in one compositor don't work: the covered window gets no frames and freezes.
 - A sandbox with its own `HOME`, `XDG_*` folders and `--mods-path` keeps it away from real saves, the real `Mods`
   folder and Steam, so it's safe to run while a game is open. Only the multiplayer and split-screen parts need UDP port 24642 free.
-- Errors from the mod in the SMAPI log also fail the run.
+- Errors from the mod in the SMAPI log also fail the run, except in the broken-patches part.
+- SMAPI creates its crash marker in the real game folder, whatever the sandbox. `run.sh` removes it if it wasn't there
+  before.
+- The sandbox path must be short, because the compositor's socket paths are limited to 107 characters.
 
-Not covered: what things look like beyond their average color, gamepad input, and real network latency.
+Not covered: what unplaced chests look like beyond their average color, other mods patching the same methods, gamepad input, and real network latency.

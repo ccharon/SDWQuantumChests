@@ -2,13 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using HarmonyLib;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using StardewModdingAPI;
 using StardewValley;
+using StardewValley.Delegates;
+using StardewValley.Internal;
 using StardewValley.Locations;
 using StardewValley.Menus;
+using StardewValley.Network.ChestHit;
 using StardewValley.Objects;
 using static QuantumChests.IntegrationTests.World;
 using SObject = StardewValley.Object;
@@ -39,6 +43,7 @@ namespace QuantumChests.IntegrationTests
             ("recoloring reaches an unplaced half", this.RecolorUnplaced),
             ("resetting the color isn't drawn as black", this.ResetColor),
             ("every draw path shows the pair color", this.DrawPaths),
+            ("placed chests look like vanilla chests", this.LooksLikeVanilla),
             ("placement is refused in mine and volcano", this.VolatileLocations),
             ("losing one half removes a placed partner", this.LoseWithPlacedPartner),
             ("losing one half removes an unplaced partner", this.LoseWithUnplacedPartner),
@@ -50,12 +55,16 @@ namespace QuantumChests.IntegrationTests
             ("trashing from an item-grab menu collapses", this.TrashItemGrabMenu),
             ("holding a half in any menu doesn't collapse", this.HoldInMenus),
             ("storing a half elsewhere doesn't collapse", this.StoreElsewhere),
+            ("a store only the game knows doesn't collapse", this.UnknownStore),
+            ("a copy shown on a sign doesn't prevent a collapse", this.SignCopy),
+            ("a chest filled while it's hit gets unlocked", this.FilledWhileHit),
+            ("collapsed contents can be restored", this.RestoreContents),
             ("collapse cascades to pairs stored inside", this.Cascade),
             ("drawing icons doesn't scan the world", this.DrawPerformance),
             ("pairs survive sleeping and reloading", this.SaveAndLoad),
         };
 
-        private static IEnumerable<int> Prepare()
+        internal static IEnumerable<int> Prepare()
         {
             Reset();
             if (Game1.currentLocation is not Farm)
@@ -244,7 +253,7 @@ namespace QuantumChests.IntegrationTests
                 int viewX = Game1.viewport.X / 64 + 1, viewY = Game1.viewport.Y / 64 + 2;
                 var paths = new Dictionary<string, Action<SpriteBatch>>
                 {
-                    ["placed"] = batch => a.draw(batch, viewX, viewY),
+                    ["placed"] = batch => ((SObject)a).draw(batch, viewX, viewY), // without the cast, C# picks the menu overload
                     ["color picker"] = batch => a.draw(batch, 64, 64, 1f, true),
                     ["icon"] = batch => item.drawInMenu(batch, Vector2.Zero, 1f),
                     ["icon of a picked-up chest"] = batch => a.drawInMenu(batch, Vector2.Zero, 1f),
@@ -255,6 +264,44 @@ namespace QuantumChests.IntegrationTests
                 {
                     Color average = AverageColor(draw);
                     Assert(average.B > average.R && average.B > average.G, $"{id} {name}: expected blue, got {average}");
+                }
+            }
+        }
+
+        private IEnumerable<int> LooksLikeVanilla()
+        {
+            foreach (int wait in Prepare()) yield return wait;
+            int viewX = Game1.viewport.X / 64 + 1, viewY = Game1.viewport.Y / 64 + 2;
+            foreach ((string id, string vanillaId) in new[] { (ChestId, "130"), (LargeChestId, "BigChest") })
+            {
+                (Chest ours, _, _) = PlacedPair(id);
+                var vanilla = new Chest(true, ours.TileLocation, vanillaId);
+                ours.shakeTimer = 0;
+                foreach (Color color in new[] { Color.Black, new Color(0, 0, 250) })
+                {
+                    foreach (Chest chest in new[] { ours, vanilla })
+                        chest.playerChoiceColor.Value = color;
+                    AssertSame(chest => batch => ((SObject)chest).draw(batch, viewX, viewY), $"placed, {color}");
+                    AssertSame(chest => batch => chest.draw(batch, 64, 64, 1f, true), $"color picker, {color}");
+
+                    foreach (Chest chest in new[] { ours, vanilla })
+                    {
+                        chest.localKickStartTile = new Vector2(viewX + 1, viewY);
+                        chest.kickProgress = 0.3f;
+                    }
+                    AssertSame(chest => batch => ((SObject)chest).draw(batch, viewX, viewY), $"kicked, {color}");
+                    foreach (Chest chest in new[] { ours, vanilla })
+                    {
+                        chest.localKickStartTile = null;
+                        chest.kickProgress = -1f;
+                    }
+                }
+
+                void AssertSame(Func<Chest, Action<SpriteBatch>> draw, string what)
+                {
+                    Color[] expected = Render(draw(vanilla));
+                    Assert(expected.Any(pixel => pixel.A > 0), $"{vanillaId} {what}: nothing was drawn");
+                    Assert(expected.SequenceEqual(Render(draw(ours))), $"{id} {what}: doesn't look like {vanillaId}");
                 }
             }
         }
@@ -489,6 +536,120 @@ namespace QuantumChests.IntegrationTests
             house.furniture.Remove(dresser);
         }
 
+        /// <summary>Stores an item where only the game's own item walk finds it.</summary>
+        private sealed class UnknownStorage : SObject
+        {
+            public Item? Hidden;
+
+            public UnknownStorage(Vector2 tile) : base(tile, "130") { }
+
+            public override bool ForEachItem(ForEachItemDelegate handler, GetForEachItemPathDelegate getPath)
+            {
+                return base.ForEachItem(handler, getPath)
+                    && ForEachItemHelper.ApplyToItem(this.Hidden, handler, () => this.Hidden = null, item => this.Hidden = item, getPath);
+            }
+        }
+
+        private IEnumerable<int> UnknownStore()
+        {
+            foreach (int wait in Prepare()) yield return wait;
+            Farm farm = Game1.getFarm();
+            (Vector2 chestTile, string pairId, Item half) = HalfPlacedPair();
+            var storage = new UnknownStorage(FreeTile(farm)) { Hidden = half };
+            yield return Settle;
+            farm.objects.Add(storage.TileLocation, storage);
+            Game1.player.Items[0] = null;
+            yield return Settle;
+            Assert(ContentExists(pairId), "collapsed when moved to the unknown store");
+
+            farm.objects.Remove(chestTile);
+            yield return Settle;
+            AssertCollapsed(pairId);
+            Assert(storage.Hidden == null, "the survivor is still in the unknown store");
+        }
+
+        private IEnumerable<int> SignCopy()
+        {
+            foreach (int wait in Prepare()) yield return wait;
+            Farm farm = Game1.getFarm();
+            (_, string pairId, Item half) = HalfPlacedPair();
+            var sign = new Sign(FreeTile(farm), "37");
+            sign.displayItem.Value = half.getOne();
+            farm.objects.Add(sign.TileLocation, sign);
+            yield return Settle;
+            LoseFromBackpack(half);
+            yield return Settle;
+            AssertCollapsed(pairId);
+        }
+
+        private IEnumerable<int> FilledWhileHit()
+        {
+            foreach (int wait in Prepare()) yield return wait;
+            (Chest a, _, string pairId) = PlacedPair();
+            yield return Settle;
+            a.HandleChestHit(new ChestHitArgs { Location = a.Location, ChestTile = Utility.Vector2ToPoint(a.TileLocation), ToolCanHit = true });
+            a.addItem(ItemRegistry.Create("(O)390", 7)); // before the lock is granted
+            yield return Settle;
+            Assert(!a.GetMutex().IsLocked(), "the chest is still locked");
+            AssertEqual(2, CountHalves(pairId), "halves");
+            Assert(ContentExists(pairId), "content lost");
+        }
+
+        private IEnumerable<int> RestoreContents()
+        {
+            foreach (int wait in Prepare()) yield return wait;
+            (_, string pairId, Item half) = HalfPlacedPair();
+            SObject inner = Craft(LargeChestId);
+            string innerId = PairId(inner)!;
+            Give(inner, 1);
+            yield return Settle;
+            LoseFromBackpack(half);
+            yield return Settle;
+            AssertCollapsed(pairId);
+            RunRestoreCommand(); // only lists the pairs
+            RunRestoreCommand(pairId);
+            Chest first = PlaceRestored(pairId), second = PlaceRestored(pairId);
+            AssertEqual(7, first.GetItemsForPlayer().CountId("(O)390"), "restored stone");
+            yield return Settle;
+            AssertEqual(2, CountHalves(pairId), "restored halves");
+
+            // a half among collapsed contents is lost, although it's kept for the command
+            first.addItem(inner.getOne());
+            inner.Stack = 1;
+            Game1.getFarm().objects.Remove(second.TileLocation);
+            yield return Settle;
+            yield return Settle;
+            AssertCollapsed(pairId);
+            AssertEqual(0, CountHalves(innerId), "halves of the pair stored inside");
+
+            Assert(RemainingBackups() > 0, "the contents weren't kept");
+            Game1.year++;
+            InvokeOnMod("RemoveExpired");
+            Game1.year--;
+            AssertEqual(0, RemainingBackups(), "expired contents");
+
+            static int RemainingBackups() => Game1.player.team.globalInventories.Keys.Count(key => key.StartsWith(ModId + "/Collapsed/"));
+
+            static Chest PlaceRestored(string pairId)
+            {
+                Item? item = Game1.player.Items.FirstOrDefault(item => item != null && PairId(item) == pairId);
+                Assert(item != null, "the pair wasn't restored");
+                Game1.player.CurrentToolIndex = Game1.player.Items.IndexOf(item);
+                Vector2 tile = FreeTile(Game1.getFarm());
+                Assert(Place(Game1.getFarm(), tile), "the restored chest couldn't be placed");
+                return ChestAt(Game1.getFarm(), tile);
+            }
+
+            static void RunRestoreCommand(params string[] args) => InvokeOnMod("OnRestoreCommand", new object[] { args });
+
+            static void InvokeOnMod(string method, params object[] args)
+            {
+                object service = AccessTools.Property(AccessTools.TypeByName("QuantumChests.ModEntry"), "Service").GetValue(null)!;
+                object contents = AccessTools.Field(service.GetType(), "collapsedContents").GetValue(service)!;
+                AccessTools.Method(contents.GetType(), method).Invoke(contents, args);
+            }
+        }
+
         private IEnumerable<int> Cascade()
         {
             foreach (int wait in Prepare()) yield return wait;
@@ -601,7 +762,14 @@ namespace QuantumChests.IntegrationTests
         }
 
         /// <summary>Render something off-screen and average its opaque pixels.</summary>
-        private static Color AverageColor(Action<SpriteBatch> draw)
+        internal static Color AverageColor(Action<SpriteBatch> draw)
+        {
+            Color[] opaque = Render(draw).Where(pixel => pixel.A > 200).ToArray();
+            Assert(opaque.Length > 0, "nothing was drawn");
+            return new Color((int)opaque.Average(p => p.R), (int)opaque.Average(p => p.G), (int)opaque.Average(p => p.B));
+        }
+
+        private static Color[] Render(Action<SpriteBatch> draw)
         {
             GraphicsDevice device = Game1.graphics.GraphicsDevice;
             RenderTargetBinding[] previous = device.GetRenderTargets();
@@ -616,9 +784,7 @@ namespace QuantumChests.IntegrationTests
 
             var pixels = new Color[256 * 256];
             target.GetData(pixels);
-            Color[] opaque = pixels.Where(pixel => pixel.A > 200).ToArray();
-            Assert(opaque.Length > 0, "nothing was drawn");
-            return new Color((int)opaque.Average(p => p.R), (int)opaque.Average(p => p.G), (int)opaque.Average(p => p.B));
+            return pixels;
         }
     }
 }

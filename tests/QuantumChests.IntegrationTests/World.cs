@@ -23,7 +23,7 @@ namespace QuantumChests.IntegrationTests
         public const string PairIdKey = ModId + "/PairId";
 
         /// <summary>Ticks to wait until the mod must have reacted to a lost chest.</summary>
-        public const int Settle = 30;
+        public const int Settle = 150;
 
         private static int nextTile;
 

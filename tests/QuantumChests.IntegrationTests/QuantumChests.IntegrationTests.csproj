@@ -5,7 +5,7 @@
     <TargetFramework>net6.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
-    <EnableHarmony>false</EnableHarmony>
+    <EnableHarmony>true</EnableHarmony>
     <EnableModZip>false</EnableModZip>
     <!-- only ever deployed by tests/run.sh, which points GameModsPath at a throwaway folder -->
     <EnableModDeploy>false</EnableModDeploy>

@@ -3,5 +3,6 @@
     "chest.description": "Egy összefonódott pár része. Megosztja a raktárát az összekapcsolt ládával, bármekkora is legyen köztük a távolság. Ha az összekapcsolt ládák bármelyike elvész, a másik is megszűnik létezni, mindazzal együtt, ami benne van.",
     "bigchest.name": "Nagy Kvantumláda",
     "bigchest.description": "Egy nagyobb kapacitású, nagyobb változat. Egy összefonódott pár része, amely megosztja a raktárát az összekapcsolt ládával, bármekkora is legyen köztük a távolság. Ha az összekapcsolt ládák bármelyike elvész, a másik is megszűnik létezni, mindazzal együtt, ami benne van.",
-    "collapse.message": "Egy kvantumláda elvesztette összefonódott párját, és megszűnt létezni, mindazzal együtt, ami benne volt."
+    "collapse.message": "Egy kvantumláda elvesztette összefonódott párját, és megszűnt létezni, mindazzal együtt, ami benne volt.",
+    "incompatible.message": "A Quantum Chests nem teljesen kompatibilis a játék ezen verziójával. A kvantumládáidat kinyithatod, de nem készíthetsz, nem helyezhetsz le és nem vehetsz fel kvantumládát, amíg nem frissítetted a modot."
 }

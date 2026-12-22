@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using HarmonyLib;
 using StardewModdingAPI;
 
@@ -14,9 +15,11 @@ namespace QuantumChests.Patching
         /// <summary>Apply the given patchers.</summary>
         /// <param name="mod">The mod applying the patchers.</param>
         /// <param name="patchers">The patchers to apply.</param>
-        public static Harmony Apply(Mod mod, params IPatcher[] patchers)
+        /// <returns>Returns the types of the patchers which failed.</returns>
+        public static HashSet<Type> Apply(Mod mod, params IPatcher[] patchers)
         {
             Harmony harmony = new(mod.ModManifest.UniqueID);
+            var failed = new HashSet<Type>();
 
             foreach (IPatcher patcher in patchers)
             {
@@ -26,11 +29,12 @@ namespace QuantumChests.Patching
                 }
                 catch (Exception ex)
                 {
+                    failed.Add(patcher.GetType());
                     mod.Monitor.Log($"Failed to apply '{patcher.GetType().Name}' patch; some features may not work correctly. Technical details:\n{ex}", LogLevel.Error);
                 }
             }
 
-            return harmony;
+            return failed;
         }
     }
 }

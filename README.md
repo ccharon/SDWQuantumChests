@@ -22,6 +22,15 @@ A [SMAPI](https://smapi.io/) mod for Stardew Valley 1.6 that adds chests craftab
 
 Both recipes are unlocked automatically as soon as a save is loaded - no level or quest requirement beyond having the materials.
 
+## Undoing a collapse
+
+The contents of a collapsed pair are kept in the save for 28 days, in case another mod or an error caused the collapse. The host can restore them in the SMAPI console:
+
+| Command | Effect |
+|---|---|
+| `quantumchests_restore` | Lists the collapsed pairs with their IDs and contents. |
+| `quantumchests_restore <pair ID>` | Gives you a new pair of chests with the contents of the collapsed one. |
+
 ## Installation
 
 1. Install [SMAPI](https://smapi.io/).
@@ -43,6 +52,7 @@ See `ARCHITECTURE.md` for how it's built and why.
 ## Compatibility
 
 - Stardew Valley 1.6.15, SMAPI 4.5.2 (built and tested against these versions).
+- In multiplayer, every player needs the mod. A player without it can break a full chest, which collapses the pair.
 - No config options by design.
 - Should be safe alongside other mods; uses Harmony patches scoped tightly to its own two item IDs, so it shouldn't affect vanilla items, chests, or other mods' items.
 

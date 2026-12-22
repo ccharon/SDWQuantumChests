@@ -8,6 +8,7 @@ using StardewModdingAPI;
 using StardewModdingAPI.Events;
 using StardewValley;
 using StardewValley.Buildings;
+using StardewValley.Internal;
 using StardewValley.Inventories;
 using StardewValley.Locations;
 using StardewValley.Menus;
@@ -35,19 +36,21 @@ namespace QuantumChests
         /// <summary>Host to farmhands: a pair was recolored, update any half you carry.</summary>
         private const string ColorMessage = "PairRecolored";
 
-        /// <summary>How long to wait between two checks in multiplayer, and how many checks in a row must find a half
-        /// missing. Moving an item updates the player and the map separately over the network, so a half can be
-        /// briefly invisible while it's in transit.</summary>
-        private const int MultiplayerCheckInterval = 40;
-        private const int MultiplayerCheckCount = 3;
+        /// <summary>How many ticks to wait between two checks, and how many checks in a row must find a half missing.
+        /// A half can be briefly invisible while it's moved, especially over the network.</summary>
+        private const int CheckInterval = 40;
+        private const int CheckCount = 3;
 
         private readonly IMonitor monitor;
         private readonly IReflectionHelper reflection;
         private readonly IMultiplayerHelper multiplayer;
+        private readonly CollapsedContents collapsedContents;
         private readonly ConditionalWeakTable<Chest, object> wiredForColorSync = new();
 
         /// <summary>The pairs to check for a missing half, only used on the host's computer.</summary>
         private readonly Dictionary<string, PendingCheck> pendingChecks = new();
+
+        private bool collapseDisabled;
 
         private sealed class PendingCheck
         {
@@ -62,11 +65,25 @@ namespace QuantumChests
             this.monitor = monitor;
             this.reflection = reflection;
             this.multiplayer = multiplayer;
+            this.collapsedContents = new CollapsedContents(monitor);
+        }
+
+        /// <summary>Never collapse a pair in this session, because the mod can't reliably tell whether a half is lost.</summary>
+        public void DisableCollapse()
+        {
+            this.collapseDisabled = true;
+        }
+
+        /// <summary>Add the console commands.</summary>
+        public void RegisterCommands(ICommandHelper commands)
+        {
+            this.collapsedContents.RegisterCommands(commands);
         }
 
         public void RegisterEvents(IModEvents events)
         {
             events.GameLoop.SaveLoaded += this.OnSaveLoaded;
+            events.GameLoop.DayStarted += this.OnDayStarted;
             events.GameLoop.ReturnedToTitle += this.OnReturnedToTitle;
             events.GameLoop.UpdateTicked += this.OnUpdateTicked;
             events.Player.Warped += this.OnWarped;
@@ -141,6 +158,7 @@ namespace QuantumChests
         private IEnumerable<SObject> EnumerateAllObjectsIncludingNested()
         {
             var visited = new HashSet<SObject>(ReferenceEqualityComparer.Instance);
+            CollapsedContents.MarkItems(visited); // these are gone as far as the player is concerned
 
             foreach (GameLocation location in GetAllLocations())
             {
@@ -221,6 +239,26 @@ namespace QuantumChests
                 foreach (SObject found in WalkList(list, visited))
                     yield return found;
             }
+
+            foreach (SObject found in GetHalvesFromVanillaWalk())
+            {
+                if (visited.Add(found))
+                    yield return found;
+            }
+        }
+
+        /// <summary>Every half which the game's own item walk can see. This covers item stores this mod doesn't know, e.g. ones added by a game update.</summary>
+        private static List<SObject> GetHalvesFromVanillaWalk()
+        {
+            var halves = new List<SObject>();
+            Utility.ForEachItemContext((in ForEachItemContext context) =>
+            {
+                // a sign only shows a copy of the item (see WalkObject)
+                if (context.Item is SObject obj && obj.TryGetPairId(out _) && !context.GetPath().Any(parent => parent is Sign))
+                    halves.Add(obj);
+                return true;
+            });
+            return halves;
         }
 
         /// <summary>Every plain item list the game (or another mod) keeps outside placed objects and farmer backpacks. An item sitting in any of these is stored, not destroyed - if the presence count can't see one of them, moving a chest there falsely collapses its pair (see ARCHITECTURE.md for the full inventory of these stores and how it was derived).</summary>
@@ -252,8 +290,11 @@ namespace QuantumChests
 
             // any global-inventory-backed storage: vanilla's own (e.g. Junimo chests) or another
             // mod's GetOrCreateGlobalInventory storage with no placed chest to recurse into
-            foreach (Inventory inventory in team.globalInventories.Values)
-                yield return inventory;
+            foreach ((string id, Inventory inventory) in team.globalInventories.Pairs)
+            {
+                if (!CollapsedContents.IsCollapsed(id))
+                    yield return inventory;
+            }
 
             yield return team.returnedDonations; // the Lost & Found box
             yield return team.luauIngredients;
@@ -408,12 +449,20 @@ namespace QuantumChests
         private void OnSaveLoaded(object? sender, SaveLoadedEventArgs e)
         {
             this.GrantRecipesIfNeeded();
+            if (this.collapseDisabled)
+                Game1.addHUDMessage(new HUDMessage(I18n.Incompatible_Message(), HUDMessage.error_type));
 
             if (Context.IsMainPlayer)
             {
                 this.WireAllPlacedChests();
                 this.RefreshStoredColors();
             }
+        }
+
+        private void OnDayStarted(object? sender, DayStartedEventArgs e)
+        {
+            if (Context.IsMainPlayer)
+                this.collapsedContents.RemoveExpired();
         }
 
         private void OnReturnedToTitle(object? sender, ReturnedToTitleEventArgs e)
@@ -538,9 +587,8 @@ namespace QuantumChests
                 return;
             }
 
-            this.pendingChecks[pairId] = Context.IsMultiplayer
-                ? new PendingCheck { TicksLeft = MultiplayerCheckInterval, ChecksLeft = MultiplayerCheckCount }
-                : new PendingCheck { TicksLeft = 1, ChecksLeft = 1 };
+            if (!this.collapseDisabled)
+                this.pendingChecks[pairId] = new PendingCheck { TicksLeft = CheckInterval, ChecksLeft = CheckCount };
         }
 
         private void RunPendingChecks()
@@ -557,7 +605,7 @@ namespace QuantumChests
                 if (remaining >= 2)
                     this.pendingChecks.Remove(pairId); // just relocated
                 else if (--check.ChecksLeft > 0)
-                    check.TicksLeft = MultiplayerCheckInterval;
+                    check.TicksLeft = CheckInterval;
                 else
                 {
                     this.pendingChecks.Remove(pairId);
@@ -582,10 +630,13 @@ namespace QuantumChests
                 }
             }
 
-            foreach (SObject survivor in this.FindPairMembers(pairId))
+            List<SObject> survivors = this.FindPairMembers(pairId);
+            foreach (SObject survivor in survivors)
                 this.RemoveObjectFromWherever(survivor);
 
             // the shared contents vanish along with both chests
+            if (contents != null)
+                this.collapsedContents.Store(pairId, survivors.FirstOrDefault()?.ItemId, contents);
             team.globalInventories.Remove(pairId);
             team.globalInventoryMutexes.Remove(pairId);
 
@@ -702,7 +753,16 @@ namespace QuantumChests
                     return true;
             }
 
-            return false;
+            bool removedByGame = false;
+            Utility.ForEachItemContext((in ForEachItemContext context) =>
+            {
+                if (!ReferenceEquals(context.Item, target))
+                    return true;
+                context.RemoveItem();
+                removedByGame = true;
+                return false;
+            });
+            return removedByGame;
         }
 
         private static bool RemoveFromList(IList<Item> items, SObject target)

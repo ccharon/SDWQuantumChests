@@ -16,7 +16,7 @@ dotnet build
 ```
 `Pathoschild.Stardew.ModBuildConfig` (referenced in the `.csproj`) auto-detects the Stardew Valley install and copies the built DLL + `manifest.json` + `i18n/` into `<game>/Mods/QuantumChests` on every build. **The source in this directory must stay outside the live `Mods` folder** — if it's moved inside, the deploy step tries to copy files onto themselves and the build fails (this happened once; see git history / conversation for the exact error).
 
-Run the automated tests (about eight minutes, invisible, in the real game):
+Run the automated tests (about eleven minutes, invisible, in the real game):
 ```
 tests/run.sh                          # everything
 tests/run.sh --single --filter trash  # a subset while working on something
@@ -33,7 +33,7 @@ A QA pass consists of:
 
 1. `tests/run.sh`, and `tests/run.sh --save NAME --with ...` with a real save that contains quantum chests and the mods it uses.
 2. A review of the diff since the last release.
-3. Where the change touches it, a comparison with Pathoschild's [Modder Guide](https://stardewvalleywiki.com/Modding:Modder_Guide) and best practices: manifest, Harmony patches, events, multiplayer and split-screen, translations, unique IDs, packaging. His [mod build package docs](https://github.com/Pathoschild/SMAPI/blob/develop/docs/technical/mod-package.md) and his [own mods](https://github.com/Pathoschild/StardewMods) serve as references too. The wiki refuses automated requests. If it can't be read, say so in the report and don't present recollection as the guide's text.
+3. Where the change touches it, a comparison with `docs/modder-guide-checklist.md`, a summary of Pathoschild's [Modder Guide](https://stardewvalleywiki.com/Modding:Modder_Guide). The full pages are in `SdwWikiDump/` (local only, HTML). His [mod build package docs](https://github.com/Pathoschild/SMAPI/blob/develop/docs/technical/mod-package.md) and his [own mods](https://github.com/Pathoschild/StardewMods) serve as references too. The wiki refuses automated requests. If a page isn't in the dump, say so in the report and don't present recollection as the guide's text.
 
 ## i18n
 

@@ -3,5 +3,6 @@
     "chest.description": "Parte de um par entrelaçado. Compartilha seu inventário com seu baú vinculado, independentemente da distância entre eles. Se um dos baús vinculados for perdido, o outro entra em colapso e deixa de existir, junto com tudo o que há dentro dele.",
     "bigchest.name": "Baú Quântico Grande",
     "bigchest.description": "Uma versão maior com maior capacidade de armazenamento. Parte de um par entrelaçado, compartilha seu inventário com seu baú vinculado, independentemente da distância entre eles. Se um dos baús vinculados for perdido, o outro entra em colapso e deixa de existir, junto com tudo o que há dentro dele.",
-    "collapse.message": "Um Baú Quântico perdeu sua contraparte entrelaçada e entrou em colapso, deixando de existir junto com tudo o que continha."
+    "collapse.message": "Um Baú Quântico perdeu sua contraparte entrelaçada e entrou em colapso, deixando de existir junto com tudo o que continha.",
+    "incompatible.message": "Quantum Chests não é totalmente compatível com esta versão do jogo. Você pode abrir seus Baús Quânticos, mas não fabricá-los, colocá-los nem recolhê-los até atualizar o mod."
 }

@@ -3,5 +3,6 @@
     "chest.description": "Teil eines verschränkten Paares. Teilt sein Inventar mit seiner verbundenen Truhe, unabhängig von der Entfernung zwischen ihnen. Geht eine der verbundenen Truhen verloren, kollabiert die andere aus der Existenz – mitsamt ihrem gesamten Inhalt.",
     "bigchest.name": "Große Quantentruhe",
     "bigchest.description": "Eine größere Version mit höherer Lagerkapazität. Teil eines verschränkten Paares, teilt sie ihr Inventar mit ihrer verbundenen Truhe, unabhängig von der Entfernung zwischen ihnen. Geht eine der verbundenen Truhen verloren, kollabiert die andere aus der Existenz – mitsamt ihrem gesamten Inhalt.",
-    "collapse.message": "Eine Quantentruhe hat ihr verschränktes Gegenstück verloren und ist aus der Existenz kollabiert – mitsamt ihrem gesamten Inhalt."
+    "collapse.message": "Eine Quantentruhe hat ihr verschränktes Gegenstück verloren und ist aus der Existenz kollabiert – mitsamt ihrem gesamten Inhalt.",
+    "incompatible.message": "Quantum Chests ist mit dieser Spielversion nicht vollständig kompatibel. Du kannst deine Quantentruhen öffnen, aber keine herstellen, platzieren oder aufheben, bis du die Mod aktualisiert hast."
 }
