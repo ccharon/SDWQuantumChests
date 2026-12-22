@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.3.0
+Released 22 December 2026 for Stardew Valley 1.6.15 or later.
+
+- If a game update breaks a part of the mod which keeps pairs together, the chests are now locked until you update the mod, and you see a message in the game. You can still open placed chests, but not craft, place, move or pick up any. Pairs don't collapse during that time.
+- An error while placing or picking up a chest no longer separates it from its partner.
+- The contents of a collapsed pair are now kept for 28 days. The host can restore them with the `quantumchests_restore` console command.
+- Pairs now collapse about two seconds after a chest is lost in single player too, to avoid false collapses.
+- Chests stored somewhere the mod doesn't know are now found if the game itself knows the place.
+- An error while drawing a chest no longer closes the game.
+- Added the missing hop animation when a chest is moved by hitting it.
+- Fixed the mod lowering the capacity of big quantum chests if another mod raised it.
+
 ## 0.2.0
 Released 20 December 2026 for Stardew Valley 1.6.15 or later.
 
